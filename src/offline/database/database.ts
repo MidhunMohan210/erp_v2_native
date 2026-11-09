@@ -383,6 +383,22 @@ export function withOfflineDatabase<T>(
         "Authentication is required to use this offline database.",
       );
     }
+    // The foreground timer may be paused or delayed; enforce the same
+    // deadline at the SQLite entry point before any offline work runs.
+    const { store } = await import("@/store");
+    const state = store.getState();
+    const auth = state.auth;
+    const offlineMode = state.appMode.mode === "offline" &&
+      state.appMode.userId === userId &&
+      state.appMode.companyId === state.company.selectedCompany?._id;
+    if (
+      (auth.isOfflineSession || offlineMode) &&
+      (auth.user?._id !== userId ||
+        auth.offlineExpiresAt === null ||
+        Date.now() >= auth.offlineExpiresAt)
+    ) {
+      throw new Error("Offline authorization has expired.");
+    }
     return work(activeDatabase.connection);
   });
 }

@@ -1,12 +1,7 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
 import type { AppThunk, RootState } from "@/store";
-import {
-  hasCompleteOfflineMasterData,
-  readAppMode,
-  saveAppMode,
-  type AppMode,
-} from "@/services/appMode.service";
+import type { AppMode } from "@/services/appMode.service";
 import {
   getCurrentContextGeneration,
   isCurrentContextGeneration,
@@ -89,17 +84,29 @@ export const restoreAppMode =
     dispatch(beginModeContext(context));
     let mode: AppMode = "online";
     try {
+      // Load offline services after the Redux store is initialized to avoid a startup import cycle.
+      const { hasCompleteOfflineMasterData, readAppMode, saveAppMode } =
+        await import("@/services/appMode.service");
       const saved = await readAppMode(context.userId, context.companyId);
       if (saved === "offline") {
         if (await hasCompleteOfflineMasterData(context.userId, context.companyId)) {
           mode = "offline";
-        } else {
+        } else if (!getState().auth.isOfflineSession) {
           // A later master download must not activate Offline automatically.
           await saveAppMode(context.userId, context.companyId, "online");
         }
       }
     } catch {
       // Storage failure is safe: Online remains the default and still uses APIs.
+    }
+    if (getState().auth.isOfflineSession && mode !== "offline") {
+      // An offline-authenticated session may never fall through to Online
+      // without the server checks performed by verifyOfflineSessionForOnline.
+      const { logoutAuth } = await import("@/store/authSlice");
+      if (isActiveModeContext(getState, context, generation)) {
+        await dispatch(logoutAuth());
+      }
+      return;
     }
     if (isActiveModeContext(getState, context, generation)) {
       dispatch(finishModeContext({ ...context, mode }));
@@ -121,6 +128,21 @@ export const switchAppMode =
       !isActiveModeContext(getState, context, generation)
     )
       return "stale";
+    if (target === "online" && getState().auth.isOfflineSession) {
+      const { verifyOfflineSessionForOnline } = await import("@/store/authSlice");
+      if (!(await dispatch(verifyOfflineSessionForOnline()))) return "unavailable";
+      if (!isActiveModeContext(getState, context, generation)) return "stale";
+    }
+    const { hasCompleteOfflineMasterData, saveAppMode } =
+      await import("@/services/appMode.service");
+    if (target === "offline" && !getState().auth.isOfflineSession) {
+      const { readOfflineAuthorization } = await import("@/services/offlineAuthorization.service");
+      const { user, token } = getState().auth;
+      const authorization = user && token
+        ? await readOfflineAuthorization(user, token)
+        : null;
+      if (authorization?.company._id !== context.companyId) return "unavailable";
+    }
     if (
       target === "offline" &&
       !(await hasCompleteOfflineMasterData(context.userId, context.companyId))

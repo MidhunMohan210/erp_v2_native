@@ -9,6 +9,8 @@ const ts = require("typescript");
 const toolkit = require("@reduxjs/toolkit");
 const authSource = readFileSync(new URL("../src/store/authSlice.ts", import.meta.url), "utf8");
 const generationSource = readFileSync(new URL("../src/services/authSessionGeneration.ts", import.meta.url), "utf8");
+const authorizationSource = readFileSync(new URL("../src/services/offlineAuthorization.service.ts", import.meta.url), "utf8");
+const hydrationSource = readFileSync(new URL("../src/components/store/StoreHydration.tsx", import.meta.url), "utf8");
 
 function deferred() {
   let resolve;
@@ -32,24 +34,38 @@ function loadTypeScript(source, modules, globals = {}) {
   return module.exports;
 }
 
-function makeEnvironment() {
+function makeEnvironment(now = Date.now()) {
+  const clock = { now };
+  class MockDate extends Date {
+    static now() { return clock.now; }
+  }
   const stored = new Map();
   const database = { activeUser: null, closedUsers: [], openedUsers: [] };
   let onSet = async () => {};
   let fetchResponse = async () => { throw new Error("offline"); };
+  let fetchCalls = 0;
+  let mastersReady = true;
+  let companies = [{ _id: "company-A", name: "Company A", state: "Kerala" }];
+  const modes = new Map();
   const generation = loadTypeScript(generationSource, {});
   const action = (type) => () => ({ type });
+  const secureStore = {
+    getItemAsync: async (key) => stored.get(key) ?? null,
+    setItemAsync: async (key, value) => {
+      await onSet(key, value);
+      stored.set(key, value);
+    },
+    deleteItemAsync: async (key) => { stored.delete(key); },
+  };
+  const authorization = loadTypeScript(
+    authorizationSource,
+    { "expo-secure-store": secureStore },
+    { Date: MockDate },
+  );
   const modules = {
     "@reduxjs/toolkit": toolkit,
-    "expo-secure-store": {
-      getItemAsync: async (key) => stored.get(key) ?? null,
-      setItemAsync: async (key, value) => {
-        await onSet(key, value);
-        stored.set(key, value);
-      },
-      deleteItemAsync: async (key) => { stored.delete(key); },
-    },
-    "@/store/companySlice": { clearSelectedCompany: action("company/clear") },
+    "expo-secure-store": secureStore,
+    "@/store/companySlice": { clearSelectedCompany: action("company/clear"), setSelectedCompany: (company) => ({ type: "company/set", payload: company }) },
     "@/store/voucherDraftSlice": { resetVoucherDraft: action("voucher/reset") },
     "@/store/saleDraftSlice": { resetSaleDraft: action("sale/reset") },
     "@/store/receiptDraftSlice": { clearReceiptDraft: action("receipt/clear") },
@@ -57,7 +73,16 @@ function makeEnvironment() {
     "@/lib/queryClient": { queryClient: { clear: () => {} } },
     "@/constants/config": { CONFIG: { BASE_URL: "https://example.test" } },
     "@/services/authSessionGeneration": generation,
-    "@/services/companySelectionPersistence": { LEGACY_SELECTED_COMPANY_KEY: "selectedCompany" },
+    "@/services/companySelectionPersistence": {
+      LEGACY_SELECTED_COMPANY_KEY: "selectedCompany",
+      getSelectedCompanyStorageKey: (userId) => `selectedCompany.${userId}`,
+    },
+    "@/services/appMode.service": {
+      readAppMode: async (userId, companyId) => modes.get(`${userId}:${companyId}`) ?? "online",
+      hasCompleteOfflineMasterData: async () => mastersReady,
+    },
+    "@/services/offlineAuthorization.service": authorization,
+    "@/services/company.service": { companyService: { getCompanies: async () => companies } },
     "@/offline/database/database": {
       activateOfflineDatabase: async (userId) => {
         if (database.activeUser && database.activeUser !== userId) {
@@ -74,20 +99,29 @@ function makeEnvironment() {
   };
   const auth = loadTypeScript(authSource, modules, {
     __DEV__: false,
-    fetch: (...args) => fetchResponse(...args),
+    Date: MockDate,
+    fetch: (...args) => { fetchCalls += 1; return fetchResponse(...args); },
   });
   let authState = auth.default(undefined, { type: "init" });
+  let appModeState = { mode: "online", userId: "", companyId: "" };
   const actions = [];
-  const getState = () => ({ auth: authState });
+  let selectedCompany = null;
+  const getState = () => ({ auth: authState, company: { selectedCompany }, appMode: appModeState });
   const dispatch = (value) => {
     if (typeof value === "function") return value(dispatch, getState);
     actions.push(value.type);
     authState = auth.default(authState, value);
+    if (value.type === "company/set") selectedCompany = value.payload;
+    if (value.type === "company/clear") selectedCompany = null;
     return value;
   };
   const user = (id) => ({ _id: id, name: id, email: `${id}@test.com`, role: "staff" });
   return {
-    auth, generation, stored, database, actions, dispatch, getState, user,
+    auth, authorization, generation, stored, database, actions, dispatch, getState, user, modes, clock,
+    setMastersReady: (value) => { mastersReady = value; },
+    setActiveMode: (value) => { appModeState = value; },
+    setCompanies: (value) => { companies = value; },
+    fetchCalls: () => fetchCalls,
     setOnSet: (callback) => { onSet = callback; },
     setFetch: (callback) => { fetchResponse = callback; },
   };
@@ -287,4 +321,222 @@ test("online login, verified restoration, user switch, and logout still work", a
   await env.dispatch(env.auth.logoutAuth());
   assert.equal(env.getState().auth.isAuthenticated, false);
   assert.equal(env.stored.has("token"), false);
+});
+
+async function saveOfflineSession(env, overrides = {}) {
+  const user = env.user("A");
+  const company = { _id: "company-A", name: "Company A", state: "Kerala" };
+  env.stored.set("token", "token-A");
+  env.stored.set("user", JSON.stringify(user));
+  env.stored.set("selectedCompany.A", JSON.stringify(company));
+  env.modes.set("A:company-A", "offline");
+  await env.authorization.saveOfflineAuthorization(user, "token-A", company);
+  const key = env.authorization.OFFLINE_AUTHORIZATION_KEY;
+  env.stored.set(key, JSON.stringify({ ...JSON.parse(env.stored.get(key)), ...overrides }));
+  return { user, company, key };
+}
+
+test("airplane-mode restart restores only the authorized user and company without /auth/me", async () => {
+  const env = makeEnvironment();
+  await saveOfflineSession(env);
+  await env.dispatch(env.auth.rehydrateAuth());
+  assert.equal(env.fetchCalls(), 0);
+  assert.equal(env.getState().auth.user._id, "A");
+  assert.equal(env.getState().auth.isOfflineSession, true);
+  assert.equal(env.getState().company.selectedCompany._id, "company-A");
+  assert.equal(env.database.activeUser, "A");
+});
+
+test("offline restart does not renew authorization and expiry keeps the encrypted database", async () => {
+  const env = makeEnvironment();
+  const { key } = await saveOfflineSession(env);
+  const original = env.stored.get(key);
+  env.stored.set("offline.db.key.A", "existing-key");
+  await env.dispatch(env.auth.rehydrateAuth());
+  assert.equal(env.stored.get(key), original);
+  await env.dispatch(env.auth.logoutAuth());
+  assert.equal(env.stored.has(key), false);
+  assert.equal(env.stored.get("offline.db.key.A"), "existing-key");
+
+  const expired = makeEnvironment();
+  await saveOfflineSession(expired, { verifiedAt: expired.clock.now - 7 * 24 * 60 * 60 * 1000 });
+  expired.stored.set("offline.db.key.A", "existing-key");
+  await expired.dispatch(expired.auth.rehydrateAuth());
+  assert.equal(expired.fetchCalls(), 0);
+  assert.equal(expired.getState().auth.isAuthenticated, false);
+  assert.equal(expired.stored.get("offline.db.key.A"), "existing-key");
+});
+
+test("Online mode still verifies /auth/me and never falls back on a network error", async () => {
+  const env = makeEnvironment();
+  await saveOfflineSession(env);
+  env.modes.set("A:company-A", "online");
+  await env.dispatch(env.auth.rehydrateAuth());
+  assert.equal(env.fetchCalls(), 1);
+  assert.equal(env.getState().auth.isAuthenticated, false);
+});
+
+test("a different company, corrupt authorization, or incomplete masters cannot restore Offline", async () => {
+  for (const invalid of ["company", "authorization", "masters"]) {
+    const env = makeEnvironment();
+    const { key } = await saveOfflineSession(env);
+    if (invalid === "company") env.stored.set("selectedCompany.A", JSON.stringify({ _id: "company-B" }));
+    if (invalid === "authorization") env.stored.set(key, "{broken");
+    if (invalid === "masters") env.setMastersReady(false);
+    await env.dispatch(env.auth.rehydrateAuth());
+    assert.equal(env.getState().auth.isAuthenticated, false, invalid);
+    assert.equal(env.database.activeUser, null, invalid);
+  }
+});
+
+test("returning from an Offline session to Online verifies the user and company", async () => {
+  const env = makeEnvironment();
+  const { user, company, key } = await saveOfflineSession(env);
+  env.dispatch(env.auth.setCredentials({ user, token: "token-A", isOfflineSession: true }));
+  env.dispatch({ type: "company/set", payload: company });
+  env.setFetch(async () => ({ status: 200, ok: true, json: async () => ({ user }) }));
+  assert.equal(await env.dispatch(env.auth.verifyOfflineSessionForOnline()), true);
+  assert.equal(env.fetchCalls(), 1);
+  assert.equal(env.getState().auth.isOfflineSession, false);
+  assert.ok(JSON.parse(env.stored.get(key)).verifiedAt <= Date.now());
+});
+
+test("revoked company access cannot promote an Offline session to Online", async () => {
+  const env = makeEnvironment();
+  const { user, company } = await saveOfflineSession(env);
+  env.dispatch(env.auth.setCredentials({ user, token: "token-A", isOfflineSession: true }));
+  env.dispatch({ type: "company/set", payload: company });
+  env.setFetch(async () => ({ status: 200, ok: true, json: async () => ({ user }) }));
+  env.setCompanies([]);
+  assert.equal(await env.dispatch(env.auth.verifyOfflineSessionForOnline()), false);
+  assert.equal(env.getState().auth.isAuthenticated, false);
+});
+
+test("logout during delayed Offline readiness cannot restore a stale session", async () => {
+  const env = makeEnvironment();
+  await saveOfflineSession(env);
+  const held = deferred();
+  env.setMastersReady(held.promise);
+  const restore = env.dispatch(env.auth.rehydrateAuth());
+  await new Promise((resolve) => setImmediate(resolve));
+  const logout = env.dispatch(env.auth.logoutAuth());
+  held.resolve(true);
+  await Promise.all([restore, logout]);
+  assert.equal(env.getState().auth.isAuthenticated, false);
+  assert.equal(env.database.activeUser, null);
+});
+
+test("authorization rejects future timestamps and mismatched identities", async () => {
+  const env = makeEnvironment();
+  const { user, key } = await saveOfflineSession(env);
+  assert.equal(await env.authorization.readOfflineAuthorization(env.user("B"), "token-A"), null);
+  assert.equal(await env.authorization.readOfflineAuthorization(user, "token-B"), null);
+  env.stored.set(key, JSON.stringify({ ...JSON.parse(env.stored.get(key)), verifiedAt: Date.now() + 60_000 }));
+  assert.equal(await env.authorization.readOfflineAuthorization(user, "token-A"), null);
+});
+
+test("seven-day deadline is exact and Offline restart never renews it", async () => {
+  const env = makeEnvironment(1_000_000_000_000);
+  const { user, key } = await saveOfflineSession(env);
+  const saved = env.stored.get(key);
+  const sevenDays = 7 * 24 * 60 * 60 * 1000;
+  env.clock.now += sevenDays - 1;
+  assert.ok(await env.authorization.readOfflineAuthorization(user, "token-A"));
+  await env.dispatch(env.auth.rehydrateAuth());
+  assert.equal(env.fetchCalls(), 0);
+  assert.equal(env.stored.get(key), saved);
+  env.clock.now += 1;
+  assert.equal(await env.authorization.readOfflineAuthorization(user, "token-A"), null);
+  await env.dispatch(env.auth.checkOfflineAuthorization());
+  assert.equal(env.getState().auth.isAuthenticated, false);
+  assert.equal(env.database.activeUser, null);
+});
+
+test("restoration stops if authorization expires while checking masters", async () => {
+  const env = makeEnvironment(1_000_000_000_000);
+  await saveOfflineSession(env);
+  const held = deferred();
+  env.setMastersReady(held.promise);
+  const restore = env.dispatch(env.auth.rehydrateAuth());
+  await new Promise((resolve) => setImmediate(resolve));
+  env.clock.now += 7 * 24 * 60 * 60 * 1000;
+  held.resolve(true);
+  await restore;
+  assert.equal(env.getState().auth.isAuthenticated, false);
+  assert.equal(env.fetchCalls(), 0);
+});
+
+test("a selected Offline mode expires after seven days without a restart", async () => {
+  const env = makeEnvironment(1_000_000_000_000);
+  const { user, company } = await saveOfflineSession(env);
+  env.dispatch(env.auth.setCredentials({ user, token: "token-A" }));
+  env.dispatch({ type: "company/set", payload: company });
+  env.setActiveMode({ mode: "offline", userId: "A", companyId: "company-A" });
+  env.dispatch(env.auth.setOfflineExpiration(env.clock.now + 7 * 24 * 60 * 60 * 1000));
+  env.clock.now += 7 * 24 * 60 * 60 * 1000 - 1;
+  assert.ok(await env.dispatch(env.auth.checkOfflineAuthorization()));
+  env.clock.now += 1;
+  await env.dispatch(env.auth.checkOfflineAuthorization());
+  assert.equal(env.getState().auth.isAuthenticated, false);
+});
+
+test("foreground AppState event expires Offline session and preserves local data", async () => {
+  const env = makeEnvironment(1_000_000_000_000);
+  const { key } = await saveOfflineSession(env);
+  env.stored.set("offline.db.key.A", "existing-key");
+  env.stored.set("pending.submission.A", "unsynced-voucher");
+  await env.dispatch(env.auth.rehydrateAuth());
+
+  let appStateListener = null;
+  const timers = [];
+  const cleanups = [];
+  const modules = {
+    react: { useEffect: (effect) => { const cleanup = effect(); if (cleanup) cleanups.push(cleanup); } },
+    "react-native": { AppState: { addEventListener: (_event, listener) => {
+      appStateListener = listener;
+      return { remove: () => { appStateListener = null; } };
+    } } },
+    "@/store/authSlice": {
+      checkOfflineAuthorization: env.auth.checkOfflineAuthorization,
+      rehydrateAuth: env.auth.rehydrateAuth,
+    },
+    "@/store/companySlice": {
+      finishCompanyHydration: () => ({ type: "company/finish" }),
+      rehydrateSelectedCompany: () => ({ type: "company/restore" }),
+    },
+    "@/store/hooks": {
+      useAppDispatch: () => env.dispatch,
+      useAppSelector: (selector) => selector({
+        ...env.getState(),
+        company: { ...env.getState().company, isLoading: false },
+      }),
+    },
+    "@/store/appModeSlice": { restoreAppMode: () => () => {} },
+    "@/services/company.service": { companyService: { getCompanies: async () => [] } },
+    "@/services/authSessionGeneration": env.generation,
+  };
+  const hydration = loadTypeScript(hydrationSource, modules, {
+    Date: class extends Date { static now() { return env.clock.now; } },
+    setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
+    clearTimeout: () => {},
+  });
+  hydration.StoreHydration();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(appStateListener);
+  assert.equal(timers.at(-1).delay, 7 * 24 * 60 * 60 * 1000);
+
+  env.clock.now += 7 * 24 * 60 * 60 * 1000;
+  appStateListener("background");
+  assert.equal(env.getState().auth.isAuthenticated, true);
+  const oldGeneration = env.generation.getCurrentAuthGeneration();
+  appStateListener("active");
+  assert.equal(env.generation.isCurrentAuthGeneration(oldGeneration), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(env.getState().auth.isAuthenticated, false);
+  assert.equal(env.database.activeUser, null);
+  assert.equal(env.fetchCalls(), 0);
+  assert.equal(env.stored.has(key), false);
+  assert.equal(env.stored.get("offline.db.key.A"), "existing-key");
+  assert.equal(env.stored.get("pending.submission.A"), "unsynced-voucher");
+  cleanups.forEach((cleanup) => cleanup());
 });

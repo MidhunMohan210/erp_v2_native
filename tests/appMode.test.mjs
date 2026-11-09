@@ -24,7 +24,20 @@ function load(source, modules) {
   return module.exports;
 }
 
-function makeEnvironment(mastersComplete = false) {
+test("app-mode reducer initializes before offline services and the store are available", () => {
+  const mode = load(sliceSource, {
+    "@reduxjs/toolkit": toolkit,
+    "@/services/authSessionGeneration": {},
+    "@/lib/queryClient": { queryClient: {} },
+  });
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(mode.default(undefined, { type: "init" }))),
+    { userId: "", companyId: "", mode: "online", isLoading: false },
+  );
+});
+
+function makeEnvironment(mastersComplete = false, authorizationReady = true) {
   const saved = new Map();
   let pendingRead = null;
   let generation = 1;
@@ -55,6 +68,9 @@ function makeEnvironment(mastersComplete = false) {
   const mode = load(sliceSource, {
     "@reduxjs/toolkit": toolkit,
     "@/services/appMode.service": service,
+    "@/services/offlineAuthorization.service": {
+      readOfflineAuthorization: async () => authorizationReady ? { company: { _id: companyId } } : null,
+    },
     "@/services/authSessionGeneration": {
       getCurrentContextGeneration: () => generation,
       isCurrentContextGeneration: (value) => value === generation,
@@ -66,7 +82,7 @@ function makeEnvironment(mastersComplete = false) {
   let modeState = mode.default(undefined, { type: "init" });
   const getState = () => ({
     appMode: modeState,
-    auth: { user: userId ? { _id: userId } : null },
+    auth: { user: userId ? { _id: userId } : null, token: "test-token", isOfflineSession: false },
     company: { selectedCompany: companyId ? { _id: companyId } : null },
   });
   const dispatch = (value) => {
@@ -97,6 +113,13 @@ test("Offline activation is rejected without masters and keeps Online APIs activ
   assert.equal(env.getState().appMode.mode, "online");
   assert.equal(env.saved.size, 0);
   assert.equal(env.cacheClears(), 0);
+});
+
+test("Offline activation requires a current protected authorization", async () => {
+  const env = makeEnvironment(true, false);
+  await env.dispatch(env.mode.restoreAppMode({ userId: "user-a", companyId: "company-a" }));
+  assert.equal(await env.dispatch(env.mode.switchAppMode("offline", { userId: "user-a", companyId: "company-a" })), "unavailable");
+  assert.equal(env.getState().appMode.mode, "online");
 });
 
 test("complete masters can activate Offline and restore the saved company mode", async () => {

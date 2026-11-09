@@ -1,6 +1,7 @@
 import { useEffect } from "react";
+import { AppState } from "react-native";
 
-import { rehydrateAuth } from "@/store/authSlice";
+import { checkOfflineAuthorization, rehydrateAuth } from "@/store/authSlice";
 import {
   finishCompanyHydration,
   rehydrateSelectedCompany,
@@ -18,6 +19,8 @@ export function StoreHydration() {
   const userId = useAppSelector((state) => state.auth.user?._id);
   const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated);
   const isAuthLoading = useAppSelector((state) => state.auth.isLoading);
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
+  const appMode = useAppSelector((state) => state.appMode);
   const isCompanyLoading = useAppSelector((state) => state.company.isLoading);
   const companyId = useAppSelector((state) => state.company.selectedCompany?._id);
 
@@ -61,6 +64,32 @@ export function StoreHydration() {
     if (isAuthLoading || isCompanyLoading || !userId || !companyId) return;
     void dispatch(restoreAppMode({ userId, companyId }));
   }, [companyId, dispatch, isAuthLoading, isCompanyLoading, userId]);
+
+  useEffect(() => {
+    const offlineMode = appMode.mode === "offline" &&
+      appMode.userId === userId && appMode.companyId === companyId;
+    if (!isOfflineSession && !offlineMode) return;
+    let cancelled = false;
+    let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const check = async () => {
+      const expiresAt = await dispatch(checkOfflineAuthorization());
+      if (cancelled || expiresAt === null) return;
+      if (expiryTimer) clearTimeout(expiryTimer);
+      // The timer covers an app left open; AppState covers timers paused in background.
+      expiryTimer = setTimeout(() => { void check(); }, Math.max(0, expiresAt - Date.now()));
+    };
+
+    void check();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void check();
+    });
+    return () => {
+      cancelled = true;
+      if (expiryTimer) clearTimeout(expiryTimer);
+      subscription.remove();
+    };
+  }, [appMode.companyId, appMode.mode, appMode.userId, companyId, dispatch, isOfflineSession, userId]);
 
   return null;
 }

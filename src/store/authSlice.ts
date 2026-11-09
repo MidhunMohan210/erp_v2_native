@@ -2,7 +2,7 @@ import { createSlice, PayloadAction, type Dispatch } from "@reduxjs/toolkit";
 import * as SecureStore from "expo-secure-store";
 
 import type { AppThunk } from "@/store";
-import { clearSelectedCompany } from "@/store/companySlice";
+import { clearSelectedCompany, setSelectedCompany } from "@/store/companySlice";
 import { resetVoucherDraft } from "@/store/voucherDraftSlice";
 import { resetSaleDraft } from "@/store/saleDraftSlice";
 import { clearReceiptDraft } from "@/store/receiptDraftSlice";
@@ -15,7 +15,17 @@ import {
   isCurrentAuthGeneration,
   startAuthSession,
 } from "@/services/authSessionGeneration";
-import { LEGACY_SELECTED_COMPANY_KEY } from "@/services/companySelectionPersistence";
+import {
+  LEGACY_SELECTED_COMPANY_KEY,
+  getSelectedCompanyStorageKey,
+} from "@/services/companySelectionPersistence";
+import {
+  OFFLINE_AUTHORIZATION_KEY,
+  OFFLINE_AUTHORIZATION_VALIDITY_MS,
+  readOfflineAuthorization,
+  saveOfflineAuthorization,
+} from "@/services/offlineAuthorization.service";
+import type { CompanySummary } from "@/types/company";
 import {
   activateOfflineDatabase,
   closeOfflineDatabase,
@@ -102,11 +112,15 @@ type AuthState = {
   companyId: string | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  isOfflineSession: boolean;
+  offlineExpiresAt: number | null;
 };
 
 type PersistAuthPayload = {
   user: User;
   token: string;
+  isOfflineSession?: boolean;
+  offlineExpiresAt?: number;
 };
 
 type BackendUser = {
@@ -158,6 +172,7 @@ async function clearStoredAuthData(): Promise<void> {
     SecureStore.deleteItemAsync("token"),
     SecureStore.deleteItemAsync("user"),
     SecureStore.deleteItemAsync(LEGACY_SELECTED_COMPANY_KEY),
+    SecureStore.deleteItemAsync(OFFLINE_AUTHORIZATION_KEY),
   ]);
 }
 
@@ -167,6 +182,8 @@ const initialState: AuthState = {
   companyId: null,
   isAuthenticated: false,
   isLoading: true,
+  isOfflineSession: false,
+  offlineExpiresAt: null,
 };
 
 const authSlice = createSlice({
@@ -179,12 +196,16 @@ const authSlice = createSlice({
       state.companyId = null;
       state.isAuthenticated = true;
       state.isLoading = false;
+      state.isOfflineSession = action.payload.isOfflineSession ?? false;
+      state.offlineExpiresAt = action.payload.offlineExpiresAt ?? null;
     },
     clearCredentials: (state) => {
       state.user = null;
       state.token = null;
       state.companyId = null;
       state.isAuthenticated = false;
+      state.isOfflineSession = false;
+      state.offlineExpiresAt = null;
       // If secure storage still contains a session, restore it after Redux resets.
       state.isLoading = true;
     },
@@ -195,11 +216,24 @@ const authSlice = createSlice({
     finishHydration: (state) => {
       state.isLoading = false;
     },
+    confirmOnlineSession: (state, action: PayloadAction<User>) => {
+      state.user = action.payload;
+      state.isOfflineSession = false;
+    },
+    setOfflineExpiration: (state, action: PayloadAction<number>) => {
+      state.offlineExpiresAt = action.payload;
+    },
   },
 });
 
-export const { clearCredentials, finishHydration, resetAuth, setCredentials } =
-  authSlice.actions;
+export const {
+  clearCredentials,
+  confirmOnlineSession,
+  finishHydration,
+  resetAuth,
+  setCredentials,
+  setOfflineExpiration,
+} = authSlice.actions;
 
 function clearInMemoryAuth(dispatch: Dispatch): void {
   // Clear server data before another account can render cached results.
@@ -277,6 +311,8 @@ export const persistAuth =
       try {
         await SecureStore.setItemAsync("token", token);
         await SecureStore.setItemAsync("user", JSON.stringify(user));
+        // A new login cannot inherit another session's offline authorization.
+        await SecureStore.deleteItemAsync(OFFLINE_AUTHORIZATION_KEY);
       } catch (error) {
         // A failed second write could pair one user's token with another
         // user's saved record. Clear that incomplete pair before retrying.
@@ -298,6 +334,10 @@ export const persistAuth =
         dispatch(clearReceiptDraft());
         dispatch(resetVoucherDraft());
         dispatch(resetSaleDraft());
+      } else {
+        // Recheck the saved company against this new login's server access.
+        dispatch(clearSelectedCompany());
+        dispatch(resetAppMode());
       }
       dispatch(setCredentials({ user, token }));
       applied = true;
@@ -331,6 +371,118 @@ export const logoutAuth =
     });
   };
 
+// Called only after a server company list or a selection from that list has
+// confirmed access. The auth queue keeps this record behind login/logout writes.
+export const recordVerifiedCompany =
+  (
+    company: CompanySummary,
+    expectedUserId: string,
+    expectedGeneration: number,
+  ): AppThunk<Promise<void>> =>
+  async (dispatch, getState) => {
+    await queueAuthChange(expectedGeneration, async () => {
+      const { user, token, isOfflineSession } = getState().auth;
+      if (
+        !user ||
+        user._id !== expectedUserId ||
+        !token ||
+        isOfflineSession ||
+        getState().company.selectedCompany?._id !== company._id
+      ) return;
+      const verifiedAt = await saveOfflineAuthorization(user, token, company);
+      if (isCurrentAuthGeneration(expectedGeneration)) {
+        dispatch(setOfflineExpiration(verifiedAt + OFFLINE_AUTHORIZATION_VALIDITY_MS));
+      }
+    });
+  };
+
+// Returning to Online after an offline restart requires both a valid token
+// and current access to the selected company before APIs become active.
+export const verifyOfflineSessionForOnline = (): AppThunk<Promise<boolean>> =>
+  async (dispatch, getState) => {
+    const generation = getCurrentAuthGeneration();
+    const { user, token, isOfflineSession } = getState().auth;
+    const companyId = getState().company.selectedCompany?._id;
+    if (!user || !token || !companyId || !isOfflineSession) return false;
+    try {
+      const response = await fetch(`${CONFIG.BASE_URL}/api/auth/me`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (
+        (response.status === 401 || response.status === 403) &&
+        isCurrentAuthGeneration(generation)
+      ) {
+        await dispatch(logoutAuth(generation));
+        return false;
+      }
+      if (!response.ok || !isCurrentAuthGeneration(generation)) return false;
+      const data = (await response.json()) as { user?: unknown };
+      const currentUser = normalizeBackendUser(data.user);
+      if (!currentUser || currentUser._id !== user._id) return false;
+      const { companyService } = await import("@/services/company.service");
+      const companies = await companyService.getCompanies();
+      const company = companies.find((item) => item._id === companyId);
+      if (!isCurrentAuthGeneration(generation)) return false;
+      if (!company) {
+        await dispatch(logoutAuth(generation));
+        return false;
+      }
+      if (getState().company.selectedCompany?._id !== companyId) return false;
+      await queueAuthChange(generation, async () => {
+        await SecureStore.setItemAsync("user", JSON.stringify(currentUser));
+        if (!isCurrentAuthGeneration(generation)) return;
+        const verifiedAt = await saveOfflineAuthorization(currentUser, token, company);
+        if (!isCurrentAuthGeneration(generation)) return;
+        dispatch(setOfflineExpiration(verifiedAt + OFFLINE_AUTHORIZATION_VALIDITY_MS));
+        dispatch(confirmOnlineSession(currentUser));
+      });
+      return isCurrentAuthGeneration(generation) && !getState().auth.isOfflineSession;
+    } catch {
+      return false;
+    }
+  };
+
+// A foreground check or expiry timer ends only the offline session it read.
+// Returning the deadline lets the UI schedule the next check without renewal.
+export const checkOfflineAuthorization = (): AppThunk<Promise<number | null>> =>
+  async (dispatch, getState) => {
+    const generation = getCurrentAuthGeneration();
+    const { user, token, isOfflineSession, offlineExpiresAt } = getState().auth;
+    const companyId = getState().company.selectedCompany?._id;
+    const mode = getState().appMode;
+    const offlineMode = mode.mode === "offline" &&
+      mode.userId === user?._id && mode.companyId === companyId;
+    if ((!isOfflineSession && !offlineMode) || !user || !token || !companyId) return null;
+    if (offlineExpiresAt === null || Date.now() >= offlineExpiresAt) {
+      // End the generation before any awaited storage read can let work resume.
+      await dispatch(logoutAuth(generation));
+      return null;
+    }
+    let authorization = null;
+    try {
+      authorization = await readOfflineAuthorization(user, token);
+    } catch {
+      // SecureStore failures cannot extend an offline session.
+    }
+    if (!isCurrentAuthGeneration(generation) ||
+        (!getState().auth.isOfflineSession && getState().appMode.mode !== "offline")) {
+      return null;
+    }
+    if (
+      !authorization ||
+      authorization.company._id !== companyId ||
+      getState().company.selectedCompany?._id !== companyId
+    ) {
+      await dispatch(logoutAuth(generation));
+      return null;
+    }
+    return authorization.verifiedAt + OFFLINE_AUTHORIZATION_VALIDITY_MS;
+  };
+
 // Restore order when the app opens:
 // → remember the current session generation
 // → wait in the auth queue, then read saved token and user together
@@ -340,8 +492,8 @@ export const logoutAuth =
 // → on 401 or 403, safely clear the saved session
 // → on success, save the backend's latest user details, start a session,
 //   update Redux, and open that user's encrypted SQLite database
-// → on a network failure, validate and use the saved user if available
-// → on corrupt or incomplete saved data, safely clear the saved session
+// → in saved Offline mode, validate the protected authorization and masters
+// → in Online mode, require /auth/me; a network failure does not change modes
 // Every later step checks its generation so old restore work cannot affect a
 // newer login. Clearing a session closes only the active database connection;
 // it does not delete encrypted database files, keys, or pending submissions.
@@ -349,7 +501,6 @@ export const rehydrateAuth = (): AppThunk => async (dispatch) => {
   const restoreGeneration = getCurrentAuthGeneration();
   let token: string | null = null;
   let savedUserString: string | null = null;
-  let verifiedUser: User | null = null;
 
   try {
     // Read both values between queued writes and deletes, so they belong to
@@ -365,6 +516,90 @@ export const rehydrateAuth = (): AppThunk => async (dispatch) => {
       return;
     }
     const restoredToken = token;
+
+    // The saved mode belongs to the exact user and company in the protected
+    // record. Never use connectivity to choose or change the app mode.
+    const savedUser: unknown = savedUserString
+      ? JSON.parse(savedUserString)
+      : null;
+    if (!isValidUser(savedUser)) {
+      await clearRestoredSession(restoreGeneration, dispatch);
+      return;
+    }
+    // Load master services after the Redux store exists. Their download guard
+    // imports the store, so a top-level import here would omit auth on startup.
+    const { readAppMode, hasCompleteOfflineMasterData } =
+      await import("@/services/appMode.service");
+    const authorization = await readOfflineAuthorization(savedUser, restoredToken);
+    if (authorization) {
+      const companyId = authorization.company._id;
+      const savedCompany = await SecureStore.getItemAsync(
+        getSelectedCompanyStorageKey(savedUser._id),
+      );
+      let selectedId: string | null = null;
+      try {
+        const parsed: unknown = savedCompany ? JSON.parse(savedCompany) : null;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          "_id" in parsed &&
+          typeof parsed._id === "string"
+        ) selectedId = parsed._id;
+      } catch {
+        // A corrupt company selection cannot authorize Offline.
+      }
+      if (
+        selectedId === companyId &&
+        await readAppMode(savedUser._id, companyId) === "offline"
+      ) {
+        let offlineReady = false;
+        await queueAuthChange(restoreGeneration, async () => {
+          await prepareOfflineDatabase(savedUser._id);
+          if (!isCurrentAuthGeneration(restoreGeneration)) return;
+          if (!(await hasCompleteOfflineMasterData(savedUser._id, companyId))) return;
+          if (!isCurrentAuthGeneration(restoreGeneration)) return;
+          if (Date.now() >= authorization.verifiedAt + OFFLINE_AUTHORIZATION_VALIDITY_MS) return;
+          offlineReady = true;
+          startAuthSession();
+          dispatch(setCredentials({
+            user: savedUser,
+            token: restoredToken,
+            isOfflineSession: true,
+            offlineExpiresAt: authorization.verifiedAt + OFFLINE_AUTHORIZATION_VALIDITY_MS,
+          }));
+          dispatch(setSelectedCompany(authorization.company));
+        });
+        if (offlineReady) return;
+        if (!isCurrentAuthGeneration(restoreGeneration)) return;
+        // Once Offline was chosen, expired or incomplete authorization must
+        // end this session instead of silently trying an online fallback.
+        await clearRestoredSession(restoreGeneration, dispatch);
+        return;
+      }
+    }
+
+    // An expired or corrupt authorization must not unlock a saved Offline mode.
+    const savedCompany = await SecureStore.getItemAsync(
+      getSelectedCompanyStorageKey(savedUser._id),
+    );
+    if (savedCompany) {
+      try {
+        const parsed: unknown = JSON.parse(savedCompany);
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          "_id" in parsed &&
+          typeof parsed._id === "string" &&
+          await readAppMode(savedUser._id, parsed._id) === "offline"
+        ) {
+          await clearRestoredSession(restoreGeneration, dispatch);
+          return;
+        }
+      } catch {
+        await clearRestoredSession(restoreGeneration, dispatch);
+        return;
+      }
+    }
 
     const response = await fetch(`${CONFIG.BASE_URL}/api/auth/me`, {
       method: "GET",
@@ -392,7 +627,6 @@ export const rehydrateAuth = (): AppThunk => async (dispatch) => {
     if (!currentUser) {
       throw new Error("The backend returned invalid current-user data.");
     }
-    verifiedUser = currentUser;
 
     await queueAuthChange(restoreGeneration, async () => {
       // A newer login may start while SecureStore writes this refreshed user.
@@ -408,31 +642,7 @@ export const rehydrateAuth = (): AppThunk => async (dispatch) => {
     });
   } catch (error) {
     if (!isCurrentAuthGeneration(restoreGeneration)) return;
-    // A storage failure after the server verified a user must not fall back
-    // to an older saved user with the same token.
-    if (verifiedUser) {
-      await clearRestoredSession(restoreGeneration, dispatch);
-      return;
-    }
-    // Keep the existing offline-login behavior for a valid saved user.
-    if (token && savedUserString) {
-      try {
-        const offlineToken = token;
-        const savedUser: unknown = JSON.parse(savedUserString);
-        if (!isValidUser(savedUser)) {
-          throw new Error("Stored user data is invalid.");
-        }
-        await queueAuthChange(restoreGeneration, async () => {
-          startAuthSession();
-          dispatch(setCredentials({ user: savedUser, token: offlineToken }));
-          await prepareOfflineDatabase(savedUser._id);
-        });
-      } catch {
-        await clearRestoredSession(restoreGeneration, dispatch);
-      }
-    } else {
-      await clearRestoredSession(restoreGeneration, dispatch);
-    }
+    await clearRestoredSession(restoreGeneration, dispatch);
 
     if (__DEV__) {
       console.error("Could not restore the saved login session.", error);

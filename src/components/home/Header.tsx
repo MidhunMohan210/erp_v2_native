@@ -53,6 +53,7 @@ export default function Header() {
   );
   const isCompanyLoading = useAppSelector((state) => state.company.isLoading);
   const appMode = useAppSelector((state) => state.appMode);
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
   // Show the saved mode only for this user and company. During a switch, the
   // previous context may still be in Redux briefly, so display Online instead.
   const currentMode = appMode.userId === user?._id && appMode.companyId === selectedCompany?._id
@@ -82,6 +83,7 @@ export default function Header() {
   const companiesQuery = useQuery({
     queryKey: QUERY_KEYS.companies,
     queryFn: companyService.getCompanies,
+    enabled: !isOfflineSession,
   });
 
   useEffect(() => {

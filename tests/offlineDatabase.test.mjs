@@ -17,6 +17,11 @@ function makeEnvironment() {
   const migrations = [{ version: 1, name: "ledger", up: async (db) => db.execAsync("CREATE TABLE _offline_migrations") }];
   let cipherEnabled = true;
   let openCount = 0;
+  const authState = { isOfflineSession: false, user: { _id: "A" }, offlineExpiresAt: null };
+  const appModeState = { mode: "online", userId: "", companyId: "" };
+  const companyState = { selectedCompany: null };
+  const clock = { now: Date.now() };
+  class MockDate extends Date { static now() { return clock.now; } }
 
   class FakeFile {
     constructor(_directory, name) { this.name = name; }
@@ -97,13 +102,18 @@ function makeEnvironment() {
       },
     },
     "react-native": { Platform: { OS: "android" } },
+    "@/store": { store: { getState: () => ({
+      auth: authState,
+      appMode: appModeState,
+      company: companyState,
+    }) } },
     "./migrations": { migrations },
   };
 
   function loadManager() {
     const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
     const module = { exports: {} };
-    vm.runInNewContext("(function(require, module, exports) {" + compiled + "})", {})
+    vm.runInNewContext("(function(require, module, exports) {" + compiled + "})", { Date: MockDate })
       ((name) => {
         if (!(name in modules)) throw new Error(`Unexpected import ${name}`);
         return modules[name];
@@ -121,7 +131,7 @@ function makeEnvironment() {
     keys.set("user", JSON.stringify({ _id: userId }));
   }
 
-  return { files, keys, migrations, loadManager, identity, authenticate, setCipherEnabled: (value) => { cipherEnabled = value; }, getOpenCount: () => openCount };
+  return { files, keys, migrations, loadManager, identity, authenticate, authState, appModeState, companyState, clock, setCipherEnabled: (value) => { cipherEnabled = value; }, getOpenCount: () => openCount };
 }
 
 test("creates an encrypted user file once and reopens it with the saved key", async () => {
@@ -178,6 +188,36 @@ test("revoked authentication cannot keep using an open connection", async () => 
   await database.activateOfflineDatabase("A");
   environment.keys.delete("token");
   await assert.rejects(database.withOfflineDatabase("A", async () => "data"), /Authentication is required/);
+  await database.closeOfflineDatabase();
+});
+
+test("expired Offline authorization blocks SQLite work without deleting data", async () => {
+  const environment = makeEnvironment();
+  environment.authenticate("A");
+  const database = environment.loadManager();
+  await database.activateOfflineDatabase("A");
+  const { fileName, keyName } = environment.identity("A");
+  environment.authState.isOfflineSession = true;
+  environment.authState.offlineExpiresAt = environment.clock.now + 1000;
+  assert.equal(await database.withOfflineDatabase("A", async () => "allowed"), "allowed");
+  environment.clock.now += 1000;
+  await assert.rejects(database.withOfflineDatabase("A", async () => "blocked"), /Offline authorization has expired/);
+  assert.equal(environment.files.has(fileName), true);
+  assert.ok(environment.keys.get(keyName));
+  await database.closeOfflineDatabase();
+});
+
+test("selected Offline mode also blocks SQLite after expiry without a restart", async () => {
+  const environment = makeEnvironment();
+  environment.authenticate("A");
+  const database = environment.loadManager();
+  await database.activateOfflineDatabase("A");
+  environment.appModeState.mode = "offline";
+  environment.appModeState.userId = "A";
+  environment.appModeState.companyId = "company-A";
+  environment.companyState.selectedCompany = { _id: "company-A" };
+  environment.authState.offlineExpiresAt = environment.clock.now;
+  await assert.rejects(database.withOfflineDatabase("A", async () => "blocked"), /Offline authorization has expired/);
   await database.closeOfflineDatabase();
 });
 

@@ -75,6 +75,9 @@ export const persistSelectedCompany =
   async (dispatch, getState) => {
     const userId = getState().auth.user?._id;
     if (!userId) return;
+    // Offline authorization is fixed to its confirmed company until the
+    // server supplies a fresh company list in an online session.
+    if (getState().auth.isOfflineSession) return;
 
     const context: CompanyRestoreContext = {
       userId,
@@ -114,6 +117,8 @@ export const persistSelectedCompany =
     if (!isCurrentCompanyRestoreContext(context, getState().auth.user?._id)) return;
 
     dispatch(setSelectedCompany(selectedCompany));
+    const { recordVerifiedCompany } = await import("@/store/authSlice");
+    await dispatch(recordVerifiedCompany(selectedCompany, userId, context.authGeneration));
   };
 
 export const rehydrateSelectedCompany = (
@@ -143,6 +148,8 @@ export const rehydrateSelectedCompany = (
       advanceContextGeneration();
       dispatch(resetAppMode());
       dispatch(setSelectedCompany(company));
+      const { recordVerifiedCompany } = await import("@/store/authSlice");
+      await dispatch(recordVerifiedCompany(company, userId, context.authGeneration));
     }
   } catch (error) {
     console.error("Failed to restore the selected company.", error);
