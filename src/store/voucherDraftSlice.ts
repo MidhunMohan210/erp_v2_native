@@ -376,6 +376,12 @@ const voucherDraftSlice = createSlice({
       state.taxType = action.payload.taxType;
       recalculateDraftItems(state);
     },
+    clearVoucherParty: (state) => {
+      if (!draftCanBeEdited(state)) return;
+      state.selectedParty = null;
+      state.taxType = "igst";
+      recalculateDraftItems(state);
+    },
     setVoucherDespatchDetails: (
       state,
       action: PayloadAction<SaleOrderDespatchDetails>,
@@ -482,6 +488,7 @@ const voucherDraftSlice = createSlice({
 
 export const {
   addVoucherItem,
+  clearVoucherParty,
   loadSaleOrderForEdit,
   removeVoucherItem,
   resetVoucherDraft,

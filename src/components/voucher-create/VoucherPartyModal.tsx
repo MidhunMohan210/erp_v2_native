@@ -16,7 +16,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   partyQueryKeys,
   useInfinitePartyListQuery,
+  useOfflineVoucherPartyListQuery,
 } from "@/hooks/queries/partyQueries";
+import { getOfflineVoucherParty } from "@/offline/party/offlineVoucherParty.service";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { partyService } from "@/services/party.service";
 import type { Party } from "@/types/party";
@@ -28,6 +30,8 @@ type VoucherPartyModalProps = {
   companyId: string;
   selectedParty: Party | null;
   partyType?: string;
+  offlineUserId?: string;
+  onlineEnabled?: boolean;
   onClose: () => void;
   onConfirm: (party: Party) => void;
 };
@@ -47,6 +51,8 @@ export function VoucherPartyModal({
   companyId,
   selectedParty,
   partyType = "",
+  offlineUserId,
+  onlineEnabled = true,
   onClose,
   onConfirm,
 }: VoucherPartyModalProps) {
@@ -62,16 +68,23 @@ export function VoucherPartyModal({
     limit: PAGE_SIZE,
     search: debouncedSearchText,
     partyType,
-    enabled: visible && Boolean(companyId),
+    enabled: visible && Boolean(companyId) && onlineEnabled && !offlineUserId,
   });
+  const offlinePartiesQuery = useOfflineVoucherPartyListQuery(
+    offlineUserId ?? "", companyId, debouncedSearchText, partyType,
+    visible && Boolean(offlineUserId),
+  );
+  const activePartiesQuery = offlineUserId ? offlinePartiesQuery : partiesQuery;
   const parties = useMemo(
     () => {
-      const items = partiesQuery.data?.pages.flatMap((page) => page.items) ?? [];
+      const items = offlineUserId
+        ? offlinePartiesQuery.data ?? []
+        : partiesQuery.data?.pages.flatMap((page) => page.items) ?? [];
       return partyType
         ? items.filter((party) => party.partyType === partyType)
         : items;
     },
-    [partiesQuery.data, partyType],
+    [offlinePartiesQuery.data, offlineUserId, partiesQuery.data, partyType],
   );
 
   useEffect(() => {
@@ -83,22 +96,25 @@ export function VoucherPartyModal({
   }, [visible]);
 
   const handleLoadMore = () => {
+    if (offlineUserId) return;
     if (!partiesQuery.hasNextPage || partiesQuery.isFetchingNextPage) return;
     void partiesQuery.fetchNextPage();
   };
 
   const handleSelect = async (party: Party) => {
-    if (!party._id || loadingPartyId) return;
+    if (!party._id || loadingPartyId || (!offlineUserId && !onlineEnabled)) return;
 
     try {
       setLoadingPartyId(party._id);
       setSelectionError("");
-      const fullParty = await queryClient.fetchQuery({
-        queryKey: partyQueryKeys.detail(party._id),
-        queryFn: ({ signal }) =>
-          partyService.getPartyById(party._id, { signal }),
-        staleTime: 30_000,
-      });
+      // Re-read by ID so a removed or changed local customer cannot be selected.
+      const fullParty = offlineUserId
+        ? await getOfflineVoucherParty(offlineUserId, companyId, party._id, partyType)
+        : await queryClient.fetchQuery({
+            queryKey: partyQueryKeys.detail(party._id),
+            queryFn: ({ signal }) => partyService.getPartyById(party._id, { signal }),
+            staleTime: 30_000,
+          });
 
       // The list carries balance fields that the detail response may omit.
       onConfirm({
@@ -177,21 +193,21 @@ export function VoucherPartyModal({
             </View>
           ) : null}
 
-          {partiesQuery.isLoading ? (
+          {activePartiesQuery.isLoading ? (
             <View className="flex-1 items-center justify-center">
               <ActivityIndicator color="#134074" />
               <Text className="mt-3 text-[13px] text-slate-500">
                 Loading customers...
               </Text>
             </View>
-          ) : partiesQuery.isError ? (
+          ) : activePartiesQuery.isError ? (
             <View className="flex-1 items-center justify-center px-5">
               <Text className="text-center text-[13px] text-grey-700">
                 Unable to load customers right now.
               </Text>
               <Pressable
                 className="bg-blue-500 rounded-lg px-4 py-1 mt-3"
-                onPress={() => void partiesQuery.refetch()}
+                onPress={() => void activePartiesQuery.refetch()}
               >
                 <Text className="text-[13px] font-bold text-white">Retry</Text>
               </Pressable>
@@ -254,7 +270,7 @@ export function VoucherPartyModal({
                 </View>
               }
               ListFooterComponent={
-                partiesQuery.isFetchingNextPage ? (
+                !offlineUserId && partiesQuery.isFetchingNextPage ? (
                   <ActivityIndicator className="py-4" color="#134074" />
                 ) : null
               }

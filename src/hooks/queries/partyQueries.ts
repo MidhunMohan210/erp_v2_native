@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { QUERY_KEYS } from "@/constants/queryKeys";
 import { getSavedOfflineParties } from "@/offline/party/offlinePartyList.service";
+import { listOfflineVoucherParties } from "@/offline/party/offlineVoucherParty.service";
 import { partyService } from "@/services/party.service";
 
 const PARTIES_STALE_TIME = 5 * 60_000;
@@ -39,6 +40,25 @@ export const offlinePartyQueryKeys = {
     search,
   ],
 };
+
+export const offlineVoucherPartyQueryKeys = {
+  list: (userId: string, companyId: string, search: string, partyType: string) =>
+    [...QUERY_KEYS.parties, "offline-voucher", userId, companyId, search, partyType],
+};
+
+export function useOfflineVoucherPartyListQuery(
+  userId: string,
+  companyId: string,
+  search: string,
+  partyType: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: offlineVoucherPartyQueryKeys.list(userId, companyId, search, partyType),
+    queryFn: () => listOfflineVoucherParties(userId, companyId, search, partyType),
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
 
 export function useOfflinePartyListQuery(
   userId: string,

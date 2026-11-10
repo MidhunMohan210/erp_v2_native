@@ -85,29 +85,40 @@ export async function readSavedParties(
   database: SQLiteDatabase,
   cmpId: string,
   search = "",
+  partyType = "",
+  downloadedOnly = false,
 ): Promise<SavedOfflineParty[]> {
   const trimmedSearch = search.trim();
-  if (trimmedSearch) {
-    const searchValue = `%${trimmedSearch}%`;
-    return database.getAllAsync<OfflinePartyRow>(
-      `SELECT * FROM offline_party
-       WHERE cmp_id = ?
-         AND (
-           partyName LIKE ? COLLATE NOCASE OR
-           mobileNumber LIKE ? COLLATE NOCASE OR
-           emailID LIKE ? COLLATE NOCASE
-         )
-       ORDER BY partyName COLLATE NOCASE, _id`,
-      cmpId,
-      searchValue,
-      searchValue,
-      searchValue,
-    );
+  const conditions = ["cmp_id = ?"];
+  const values = [cmpId];
+  if (downloadedOnly) conditions.push("sync_status = 'synced'");
+  if (partyType) {
+    conditions.push("partyType = ?");
+    values.push(partyType);
   }
-
+  if (trimmedSearch) {
+    conditions.push("(partyName LIKE ? COLLATE NOCASE OR mobileNumber LIKE ? COLLATE NOCASE OR emailID LIKE ? COLLATE NOCASE)");
+    const searchValue = `%${trimmedSearch}%`;
+    values.push(searchValue, searchValue, searchValue);
+  }
   return database.getAllAsync<OfflinePartyRow>(
-    "SELECT * FROM offline_party WHERE cmp_id = ? ORDER BY partyName COLLATE NOCASE, _id",
-    cmpId,
+    `SELECT * FROM offline_party WHERE ${conditions.join(" AND ")} ORDER BY partyName COLLATE NOCASE, _id`,
+    ...values,
+  );
+}
+
+/** Voucher selection must resolve a fresh downloaded row, never a pending local party. */
+export function getDownloadedPartyById(
+  database: SQLiteDatabase,
+  cmpId: string,
+  partyId: string,
+  partyType = "",
+): Promise<SavedOfflineParty | null> {
+  const values = [cmpId, partyId];
+  if (partyType) values.push(partyType);
+  return database.getFirstAsync<OfflinePartyRow>(
+    `SELECT * FROM offline_party WHERE cmp_id = ? AND _id = ? AND sync_status = 'synced'${partyType ? " AND partyType = ?" : ""}`,
+    ...values,
   );
 }
 

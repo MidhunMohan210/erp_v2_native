@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, type QueryClient } from "@tanstack/react-query";
 
 import { QUERY_KEYS } from "@/constants/queryKeys";
+import { getOfflineSaleOrderSeries } from "@/offline/voucherSeries/offlineVoucherSeriesList.service";
 import { voucherSeriesService } from "@/services/voucherSeries.service";
 import { voucherService } from "@/services/voucher.service";
 import type { DaybookFilters, VoucherType } from "@/types/voucher";
@@ -22,6 +23,24 @@ export const voucherSeriesQueryKeys = {
     voucherType,
   ],
 };
+
+export const offlineSaleOrderSeriesQueryKeys = {
+  list: (userId: string, companyId: string) => [
+    ...QUERY_KEYS.voucherSeries, "offline", userId, companyId, "saleOrder",
+  ],
+};
+
+export function useOfflineSaleOrderSeriesQuery(
+  userId: string,
+  companyId: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: offlineSaleOrderSeriesQueryKeys.list(userId, companyId),
+    queryFn: () => getOfflineSaleOrderSeries(userId, companyId),
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
 
 export const voucherListQueryKeys = {
   list: (cmpId: string, voucherType: VoucherType, date: string) => [

@@ -8,6 +8,7 @@ import { useNavigation, useRouter } from "expo-router";
 import { toast } from "sonner-native";
 
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { getOfflineVoucherParty } from "@/offline/party/offlineVoucherParty.service";
 import { AdditionalChargesSection } from "@/components/sale-order-create/AdditionalChargesSection";
 import { DespatchDetailsSection } from "@/components/sale-order-create/DespatchDetailsSection";
 import { ProductSelectionModal } from "@/components/sale-order-create/ProductSelectionModal";
@@ -27,6 +28,7 @@ import { VoucherSeriesSelector } from "@/components/voucher-create/VoucherSeries
 import { VoucherSubmitFooter } from "@/components/voucher-create/VoucherSubmitFooter";
 import {
   invalidateTodayTransactions,
+  useOfflineSaleOrderSeriesQuery,
   useVoucherSeriesListQuery,
   voucherSeriesQueryKeys,
   voucherTotalsSummaryQueryKeys,
@@ -49,6 +51,7 @@ import {
 import { store } from "@/store";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
+  clearVoucherParty,
   removeVoucherItem,
   resetVoucherDraft,
   clearVoucherSubmittedPayload,
@@ -72,6 +75,7 @@ import type {
 } from "@/types/saleOrder";
 import type { VoucherSeriesItem } from "@/types/voucher";
 import { getTodayDateString, resolveSaleTaxType } from "@/utils/voucher";
+import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode"; //returns online, offline, or unavailable
 
 function getCreateErrorMessage(error: unknown): string {
   if (isAxiosError(error) && error.response?.data?.message) {
@@ -100,8 +104,14 @@ export default function SaleOrderCreateScreen() {
     (state) => state.company.selectedCompany,
   );
   const userId = useAppSelector((state) => state.auth.user?._id ?? "");
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);//how you signed in.
+  const appMode = useAppSelector((state) => state.appMode); //your saved choice.
   const voucherDraft = useAppSelector((state) => state.voucherDraft);
   const cmp_id = selectedCompany?._id ?? "";
+  const masterMode = getSaleOrderMasterMode(appMode, userId, cmp_id, isOfflineSession);//the checked choice. 
+  //The page verifies that appMode belongs to the current user and company. 
+  //Until that check is ready, it says unavailable and waits.
+  const isOffline = masterMode === "offline";
   const frozenPayload = voucherDraft.submittedPayload;
   const isDraftLocked = frozenPayload !== null;
   const [isSeriesModalOpen, setIsSeriesModalOpen] = useState(false);
@@ -120,11 +130,13 @@ export default function SaleOrderCreateScreen() {
   const seriesQuery = useVoucherSeriesListQuery(
     cmp_id,
     "saleOrder",
-    Boolean(cmp_id),
+    masterMode === "online",
   );
+  const offlineSeriesQuery = useOfflineSaleOrderSeriesQuery(userId, cmp_id, isOffline);
+  const activeSeriesQuery = isOffline ? offlineSeriesQuery : seriesQuery;
   const series = useMemo(
-    () => seriesQuery.data?.series ?? [],
-    [seriesQuery.data],
+    () => activeSeriesQuery.data?.series ?? [],
+    [activeSeriesQuery.data],
   );
   const createSaleOrderMutation = useMutation({
     // Pending Sale Orders are retried only by a deliberate user action.
@@ -175,7 +187,7 @@ export default function SaleOrderCreateScreen() {
       voucherDraft.voucherType === "saleOrder";
 
     // Stop when the data is not ready
-    if (!cmp_id || !draftMatchesScreen || !seriesQuery.isSuccess || isDraftLocked) {
+    if (masterMode === "unavailable" || !cmp_id || !draftMatchesScreen || !activeSeriesQuery.isSuccess || isDraftLocked) {
       return;
     }
     ////Suppose Redux currently has a selected series:But the fresh API returns:[]That means no series is currently available.
@@ -188,17 +200,60 @@ export default function SaleOrderCreateScreen() {
       return;
     }
 
-    const selectedStillExists = series.some(
+    const selectedStillExists = series.find(
       (item) => item._id === voucherDraft.selectedSeries?._id,
     );
-    if (selectedStillExists) return;
+    if (selectedStillExists) {
+      // An existing selection uses this mode's current master snapshot.
+      if (
+        isOffline &&
+        (voucherDraft.selectedSeries?.currentNumber !== selectedStillExists.currentNumber ||
+          voucherDraft.selectedSeries?.seriesName !== selectedStillExists.seriesName)
+      ) dispatch(setVoucherSeries(selectedStillExists));
+      return;
+    }
 
     // Prefer the API default; use the first series only when no default exists.
     const defaultSeries =
       series.find((item) => item.currentlySelected || item.isDefault) ??
       series[0];
     dispatch(setVoucherSeries(defaultSeries));
-  }, [cmp_id, dispatch, isDraftLocked, series, seriesQuery.isSuccess, voucherDraft]);
+  }, [cmp_id, dispatch, isDraftLocked, isOffline, masterMode, series, activeSeriesQuery.isSuccess, voucherDraft]);
+
+  useEffect(() => {
+    const partyId = voucherDraft.selectedParty?._id;
+    if (
+      !isOffline || !partyId || isDraftLocked ||
+      voucherDraft.companyId !== cmp_id || voucherDraft.voucherType !== "saleOrder"
+    ) return;
+
+    let cancelled = false;
+    const stillSelected = () => {
+      const current = store.getState();
+      return !cancelled &&
+        isVoucherContextActive(createVoucherOperationContext(userId, cmp_id)) &&
+        current.appMode.mode === "offline" &&
+        current.voucherDraft.companyId === cmp_id &&
+        current.voucherDraft.voucherType === "saleOrder" &&
+        current.voucherDraft.selectedParty?._id === partyId;
+    };
+
+    // A draft carried into Offline mode must use a customer in this download.
+    void getOfflineVoucherParty(userId, cmp_id, partyId).then(
+      (party) => {
+        if (stillSelected()) {
+          dispatch(setVoucherParty({
+            party,
+            taxType: resolveSaleTaxType(selectedCompany?.state, party.state),
+          }));
+        }
+      },
+      () => {
+        if (stillSelected()) dispatch(clearVoucherParty());
+      },
+    );
+    return () => { cancelled = true; };
+  }, [cmp_id, dispatch, isDraftLocked, isOffline, selectedCompany?.state, userId, voucherDraft.companyId, voucherDraft.selectedParty?._id, voucherDraft.voucherType]);
 
   useEffect(() => {
     const context = createVoucherOperationContext(userId, cmp_id);
@@ -219,6 +274,14 @@ export default function SaleOrderCreateScreen() {
   }, [cmp_id, dispatch, frozenPayload?.request_id, userId]);
 
   const handleConfirmSeries = (nextSeries: VoucherSeriesItem) => {
+    const current = store.getState();
+    if (
+      !isVoucherContextActive(createVoucherOperationContext(userId, cmp_id)) ||
+      current.appMode.mode !== masterMode ||
+      current.voucherDraft.voucherType !== "saleOrder" ||
+      current.voucherDraft.companyId !== cmp_id ||
+      !series.some((item) => item._id === nextSeries._id)
+    ) return;
     dispatch(setVoucherSeries(nextSeries));
     setIsSeriesModalOpen(false);
   };
@@ -228,6 +291,20 @@ export default function SaleOrderCreateScreen() {
   };
 
   const handleConfirmParty = (party: Party) => {
+    const current = store.getState();
+    // An async customer lookup may finish after the user changes company or mode.
+
+ ///Are we still signed in as the same user and viewing Company A?
+// Is the app still in the same Online or Offline mode?
+// Is the current draft still a Company A Sales Order?
+// If Offline, does customer SQLite record belong to Company A?
+    if (
+      !isVoucherContextActive(createVoucherOperationContext(userId, cmp_id)) ||
+      current.appMode.mode !== masterMode ||
+      current.voucherDraft.voucherType !== "saleOrder" ||
+      current.voucherDraft.companyId !== cmp_id ||
+      (isOffline && (!("cmp_id" in party) || party.cmp_id !== cmp_id))
+    ) return;
     dispatch(
       setVoucherParty({
         party,
@@ -501,6 +578,9 @@ export default function SaleOrderCreateScreen() {
 
   const isCreateDisabled =
     !cmp_id ||
+    masterMode === "unavailable" ||
+    !activeSeriesQuery.isSuccess ||
+    (isOffline && !series.some((item) => item._id === voucherDraft.selectedSeries?._id)) ||
     !voucherDraft.selectedSeries ||
     !voucherDraft.transactionDate ||
     !voucherDraft.selectedParty ||
@@ -529,12 +609,12 @@ export default function SaleOrderCreateScreen() {
         >
           {!cmp_id ? (
             <VoucherEmptyState message="Select a company first to load sale order voucher series." />
-          ) : seriesQuery.isLoading ? (
+          ) : masterMode === "unavailable" || activeSeriesQuery.isLoading ? (
             <VoucherLoadingState message="Loading voucher series..." />
-          ) : seriesQuery.isError ? (
+          ) : activeSeriesQuery.isError ? (
             <VoucherErrorState
               message="Unable to load voucher series right now."
-              onRetry={() => void seriesQuery.refetch()}
+              onRetry={() => void activeSeriesQuery.refetch()}
             />
           ) : !voucherDraft.selectedSeries ? (
             <VoucherEmptyState message="No sale order voucher series were found for this company." />
@@ -551,7 +631,7 @@ export default function SaleOrderCreateScreen() {
         <View className="mt-4">
           <VoucherPartySelector
             selectedParty={voucherDraft.selectedParty}
-            disabled={!cmp_id || isDraftLocked}
+            disabled={!cmp_id || masterMode === "unavailable" || isDraftLocked}
             onPress={() => setIsPartyModalOpen(true)}
           />
         </View>
@@ -634,6 +714,8 @@ export default function SaleOrderCreateScreen() {
       <VoucherPartyModal
         visible={isPartyModalOpen}
         companyId={cmp_id}
+        offlineUserId={isOffline ? userId : undefined}
+        onlineEnabled={masterMode === "online"}
         selectedParty={voucherDraft.selectedParty}
         onClose={() => setIsPartyModalOpen(false)}
         onConfirm={handleConfirmParty}
