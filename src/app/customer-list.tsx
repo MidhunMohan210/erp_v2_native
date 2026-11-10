@@ -14,7 +14,7 @@ import { PageError } from "@/components/feedback/PageError";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import {
   useInfinitePartyListQuery,
-  useOfflinePartyListQuery,
+  useInfiniteOfflinePartyListQuery,
 } from "@/hooks/queries/partyQueries";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { partyService } from "@/services/party.service";
@@ -112,7 +112,7 @@ export default function CustomerList() {
     enabled: !isOffline,
   });
 
-  const offlinePartiesQuery = useOfflinePartyListQuery(
+  const offlinePartiesQuery = useInfiniteOfflinePartyListQuery(
     userId,
     companyId,
     debouncedSearchText,
@@ -122,7 +122,7 @@ export default function CustomerList() {
   const customers = useMemo(
     () =>
       isOffline
-        ? offlinePartiesQuery.data ?? []
+        ? offlinePartiesQuery.data?.pages.flatMap((page) => page.items) ?? []
         : partiesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
     [isOffline, offlinePartiesQuery.data, partiesQuery.data],
   );
@@ -153,15 +153,9 @@ export default function CustomerList() {
   }, [isError, listError]);
 
   const handleLoadMore = () => {
-    if (
-      isOffline ||
-      !partiesQuery.hasNextPage ||
-      partiesQuery.isFetchingNextPage
-    ) {
-      return;
-    }
-
-    void partiesQuery.fetchNextPage();
+    const activeQuery = isOffline ? offlinePartiesQuery : partiesQuery;
+    if (!activeQuery.hasNextPage || activeQuery.isFetchingNextPage) return;
+    void activeQuery.fetchNextPage();
   };
 
   const handleAddCustomer = () => {
@@ -264,7 +258,7 @@ export default function CustomerList() {
           keyExtractor={(item, index) =>
             item._id || `${item.partyName || "customer"}-${index}`
           }
-          onEndReached={isOffline ? undefined : handleLoadMore}
+          onEndReached={handleLoadMore}
           onEndReachedThreshold={0.5}
           refreshing={
             !isOffline &&
@@ -295,7 +289,7 @@ export default function CustomerList() {
             </View>
           }
           ListFooterComponent={
-            !isOffline && partiesQuery.isFetchingNextPage ? (
+            (isOffline ? offlinePartiesQuery.isFetchingNextPage : partiesQuery.isFetchingNextPage) ? (
               <View className="items-center py-4">
                 <ActivityIndicator color="#134074" size="small" />
                 <Text className="mt-2 text-sm font-medium text-slate-700">

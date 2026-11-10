@@ -294,7 +294,7 @@ export default function SaleOrderCreateScreen() {
     const current = store.getState();
     // An async customer lookup may finish after the user changes company or mode.
 
- ///Are we still signed in as the same user and viewing Company A?
+///Are we still signed in as the same user and viewing Company A?
 // Is the app still in the same Online or Offline mode?
 // Is the current draft still a Company A Sales Order?
 // If Offline, does customer SQLite record belong to Company A?

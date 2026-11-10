@@ -11,7 +11,7 @@ import { ScreenHeader } from "@/components/ScreenHeader";
 import {
   useArchiveProductMutation,
   useInfiniteProductListQuery,
-  useOfflineProductListQuery,
+  useInfiniteOfflineProductListQuery,
 } from "@/hooks/queries/productQueries";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useAppSelector } from "@/store/hooks";
@@ -101,7 +101,7 @@ export default function ProductList() {
     enabled: !isOffline,
   });
 
-  const offlineProductsQuery = useOfflineProductListQuery(
+  const offlineProductsQuery = useInfiniteOfflineProductListQuery(
     userId,
     companyId,
     debouncedSearchText,
@@ -111,7 +111,7 @@ export default function ProductList() {
   const products = useMemo(
     () =>
       isOffline
-        ? offlineProductsQuery.data ?? []
+        ? offlineProductsQuery.data?.pages.flatMap((page) => page.items) ?? []
         : productsQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
     [isOffline, offlineProductsQuery.data, productsQuery.data],
   );
@@ -143,11 +143,9 @@ export default function ProductList() {
   }, [isError, listError]);
 
   const handleLoadMore = () => {
-    if (isOffline || !productsQuery.hasNextPage || productsQuery.isFetchingNextPage) {
-      return;
-    }
-
-    void productsQuery.fetchNextPage();
+    const activeQuery = isOffline ? offlineProductsQuery : productsQuery;
+    if (!activeQuery.hasNextPage || activeQuery.isFetchingNextPage) return;
+    void activeQuery.fetchNextPage();
   };
   const requestDelete = (product: Product) => { setProductToDelete(product); deleteSheetRef.current?.present(); };
   const confirmDelete = async () => {
@@ -204,7 +202,7 @@ export default function ProductList() {
             item.product_code ||
             `${item.product_name || "product"}-${index}`
           }
-          onEndReached={isOffline ? undefined : handleLoadMore}
+          onEndReached={handleLoadMore}
           onEndReachedThreshold={0.5}
           refreshing={
             !isOffline &&
@@ -250,7 +248,7 @@ export default function ProductList() {
             </View>
           }
           ListFooterComponent={
-            !isOffline && productsQuery.isFetchingNextPage ? (
+            (isOffline ? offlineProductsQuery.isFetchingNextPage : productsQuery.isFetchingNextPage) ? (
               <View className="items-center py-4">
                 <ActivityIndicator color="#134074" size="small" />
                 <Text className="mt-2 text-sm font-medium text-slate-700">

@@ -1,8 +1,8 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { QUERY_KEYS } from "@/constants/queryKeys";
-import { getSavedOfflineParties } from "@/offline/party/offlinePartyList.service";
-import { listOfflineVoucherParties } from "@/offline/party/offlineVoucherParty.service";
+import { getOfflinePartyPage, getSavedOfflineParties } from "@/offline/party/offlinePartyList.service";
+import { getOfflineVoucherPartyPage, listOfflineVoucherParties } from "@/offline/party/offlineVoucherParty.service";
 import { partyService } from "@/services/party.service";
 
 const PARTIES_STALE_TIME = 5 * 60_000;
@@ -45,6 +45,39 @@ export const offlineVoucherPartyQueryKeys = {
   list: (userId: string, companyId: string, search: string, partyType: string) =>
     [...QUERY_KEYS.parties, "offline-voucher", userId, companyId, search, partyType],
 };
+
+export function useInfiniteOfflineVoucherPartyListQuery(
+  userId: string,
+  companyId: string,
+  search: string,
+  partyType: string,
+  enabled: boolean,
+) {
+  return useInfiniteQuery({
+    queryKey: [...offlineVoucherPartyQueryKeys.list(userId, companyId, search, partyType), "paged"],
+    queryFn: ({ pageParam = 1 }) =>
+      getOfflineVoucherPartyPage(userId, companyId, search, pageParam, 20, partyType),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => lastPage.hasMore ? lastPage.page + 1 : undefined,
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
+
+export function useInfiniteOfflinePartyListQuery(
+  userId: string,
+  companyId: string,
+  search: string,
+  enabled: boolean,
+) {
+  return useInfiniteQuery({
+    queryKey: [...offlinePartyQueryKeys.list(userId, companyId, search), "paged"],
+    queryFn: ({ pageParam = 1 }) =>
+      getOfflinePartyPage(userId, companyId, search, pageParam, 20),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => lastPage.hasMore ? lastPage.page + 1 : undefined,
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
 
 export function useOfflineVoucherPartyListQuery(
   userId: string,

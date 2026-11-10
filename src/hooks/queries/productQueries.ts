@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { QUERY_KEYS } from "@/constants/queryKeys";
-import { getSavedOfflineProducts } from "@/offline/product/offlineProductList.service";
+import { getOfflineProductPage, getSavedOfflineProducts } from "@/offline/product/offlineProductList.service";
 import { productService } from "@/services/product.service";
 import type { CreateProductPayload } from "@/types/product";
 
@@ -57,6 +57,22 @@ export const offlineProductQueryKeys = {
     search,
   ],
 };
+
+export function useInfiniteOfflineProductListQuery(
+  userId: string,
+  companyId: string,
+  search: string,
+  enabled: boolean,
+) {
+  return useInfiniteQuery({
+    queryKey: [...offlineProductQueryKeys.list(userId, companyId, search), "paged"],
+    queryFn: ({ pageParam = 1 }) =>
+      getOfflineProductPage(userId, companyId, search, pageParam, 20),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => lastPage.hasMore ? lastPage.page + 1 : undefined,
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
 
 export function useOfflineProductListQuery(
   userId: string,

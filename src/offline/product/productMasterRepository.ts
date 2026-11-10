@@ -7,6 +7,19 @@ export type OfflineProduct = Product & {
   cmp_id: string;
 };
 
+export type OfflineProductSummary = {
+  _id: string;
+  product_name: string;
+  product_code?: string;
+  product_source?: "manual" | "tally" | "legacy";
+};
+
+export type OfflineProductPage = {
+  items: OfflineProductSummary[];
+  page: number;
+  hasMore: boolean;
+};
+
 export type OfflineProductFilters = {
   brandId?: string;
   categoryId?: string;
@@ -175,6 +188,31 @@ export async function listOfflineProducts(
     ...values,
   );
   return rows.map(parseProduct);
+}
+
+/** JSON stays stored intact; the master list reads only its visible fields. */
+export async function listOfflineProductPage(
+  database: SQLiteDatabase,
+  companyId: string,
+  search: string,
+  page: number,
+  limit: number,
+): Promise<OfflineProductPage> {
+  const values: (string | number)[] = [companyId];
+  let searchClause = "";
+  if (search.trim()) {
+    searchClause = " AND product_name LIKE ? COLLATE NOCASE";
+    values.push(`%${search.trim()}%`);
+  }
+  const rows = await database.getAllAsync<OfflineProductSummary>(
+    `SELECT product_id AS _id, product_name,
+       json_extract(product_data, '$.product_code') AS product_code,
+       json_extract(product_data, '$.product_source') AS product_source
+     FROM offline_product WHERE company_id = ?${searchClause}
+     ORDER BY product_name COLLATE NOCASE, product_id LIMIT ? OFFSET ?`,
+    ...values, limit + 1, (page - 1) * limit,
+  );
+  return { items: rows.slice(0, limit), page, hasMore: rows.length > limit };
 }
 
 export async function getOfflineProduct(

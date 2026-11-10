@@ -2,7 +2,9 @@ import { withOfflineDatabase } from "@/offline/database/database";
 import { getPartyMasterDownloadStatus } from "./partyMasterImport.service";
 import {
   getDownloadedPartyById,
+  readSavedPartyPage,
   readSavedParties,
+  type OfflinePartyPage,
   type SavedOfflineParty,
 } from "./partyMasterRepository";
 
@@ -14,6 +16,20 @@ async function requirePartyMaster(userId: string, companyId: string): Promise<vo
   if (!status.isComplete) {
     throw new Error("Downloaded customers are unavailable. Download the Party master again.");
   }
+}
+
+export async function getOfflineVoucherPartyPage(
+  userId: string,
+  companyId: string,
+  search: string,
+  page: number,
+  limit: number,
+  partyType = "",
+): Promise<OfflinePartyPage> {
+  await requirePartyMaster(userId, companyId);
+  return withOfflineDatabase(userId, (database) =>
+    readSavedPartyPage(database, companyId, search, page, limit, partyType, true),
+  );
 }
 
 function isValidCustomer(

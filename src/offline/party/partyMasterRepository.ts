@@ -26,6 +26,23 @@ export type OfflineParty = Party & {
 
 export type SavedOfflineParty = OfflineParty & { sync_status: "synced" | "pending" };
 
+export type OfflinePartySummary = {
+  _id: string;
+  cmp_id: string;
+  partyName?: string;
+  mobileNumber?: string;
+  emailID?: string;
+  partyType?: string;
+  source?: string;
+  sync_status: "synced" | "pending";
+};
+
+export type OfflinePartyPage = {
+  items: OfflinePartySummary[];
+  page: number;
+  hasMore: boolean;
+};
+
 type OfflinePartyRow = SavedOfflineParty;
 
 const columns = [
@@ -105,6 +122,37 @@ export async function readSavedParties(
     `SELECT * FROM offline_party WHERE ${conditions.join(" AND ")} ORDER BY partyName COLLATE NOCASE, _id`,
     ...values,
   );
+}
+
+/** Reads only list fields and one page; detail selection uses getDownloadedPartyById. */
+export async function readSavedPartyPage(
+  database: SQLiteDatabase,
+  cmpId: string,
+  search: string,
+  page: number,
+  limit: number,
+  partyType = "",
+  downloadedOnly = false,
+): Promise<OfflinePartyPage> {
+  const conditions = ["cmp_id = ?"];
+  const values: (string | number)[] = [cmpId];
+  if (downloadedOnly) conditions.push("sync_status = 'synced'");
+  if (partyType) {
+    conditions.push("partyType = ?");
+    values.push(partyType);
+  }
+  if (search.trim()) {
+    conditions.push("(partyName LIKE ? COLLATE NOCASE OR mobileNumber LIKE ? COLLATE NOCASE OR emailID LIKE ? COLLATE NOCASE)");
+    const match = `%${search.trim()}%`;
+    values.push(match, match, match);
+  }
+  const rows = await database.getAllAsync<OfflinePartySummary>(
+    `SELECT cmp_id, _id, partyName, mobileNumber, emailID, partyType, source, sync_status
+     FROM offline_party WHERE ${conditions.join(" AND ")}
+     ORDER BY partyName COLLATE NOCASE, _id LIMIT ? OFFSET ?`,
+    ...values, limit + 1, (page - 1) * limit,
+  );
+  return { items: rows.slice(0, limit), page, hasMore: rows.length > limit };
 }
 
 /** Voucher selection must resolve a fresh downloaded row, never a pending local party. */

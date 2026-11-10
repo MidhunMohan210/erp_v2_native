@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   partyQueryKeys,
   useInfinitePartyListQuery,
-  useOfflineVoucherPartyListQuery,
+  useInfiniteOfflineVoucherPartyListQuery,
 } from "@/hooks/queries/partyQueries";
 import { getOfflineVoucherParty } from "@/offline/party/offlineVoucherParty.service";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
@@ -70,7 +70,7 @@ export function VoucherPartyModal({
     partyType,
     enabled: visible && Boolean(companyId) && onlineEnabled && !offlineUserId,
   });
-  const offlinePartiesQuery = useOfflineVoucherPartyListQuery(
+  const offlinePartiesQuery = useInfiniteOfflineVoucherPartyListQuery(
     offlineUserId ?? "", companyId, debouncedSearchText, partyType,
     visible && Boolean(offlineUserId),
   );
@@ -78,7 +78,7 @@ export function VoucherPartyModal({
   const parties = useMemo(
     () => {
       const items = offlineUserId
-        ? offlinePartiesQuery.data ?? []
+        ? offlinePartiesQuery.data?.pages.flatMap((page) => page.items) ?? []
         : partiesQuery.data?.pages.flatMap((page) => page.items) ?? [];
       return partyType
         ? items.filter((party) => party.partyType === partyType)
@@ -96,9 +96,9 @@ export function VoucherPartyModal({
   }, [visible]);
 
   const handleLoadMore = () => {
-    if (offlineUserId) return;
-    if (!partiesQuery.hasNextPage || partiesQuery.isFetchingNextPage) return;
-    void partiesQuery.fetchNextPage();
+    const activeQuery = offlineUserId ? offlinePartiesQuery : partiesQuery;
+    if (!activeQuery.hasNextPage || activeQuery.isFetchingNextPage) return;
+    void activeQuery.fetchNextPage();
   };
 
   const handleSelect = async (party: Party) => {
@@ -116,19 +116,24 @@ export function VoucherPartyModal({
             staleTime: 30_000,
           });
 
-      // The list carries balance fields that the detail response may omit.
-      onConfirm({
-        ...party,
-        ...fullParty,
-        totalOutstanding:
-          fullParty.totalOutstanding ?? party.totalOutstanding ?? 0,
-        totalReceivable:
-          fullParty.totalReceivable ?? party.totalReceivable ?? 0,
-        totalPayable:
-          fullParty.totalPayable ?? party.totalPayable ?? 0,
-        classification:
-          fullParty.classification ?? party.classification ?? "dr",
-      });
+      if (offlineUserId) {
+        // SQLite has master details, but no live outstanding calculation.
+        onConfirm({ ...party, ...fullParty });
+      } else {
+        // The Online list carries balance fields that detail may omit.
+        onConfirm({
+          ...party,
+          ...fullParty,
+          totalOutstanding:
+            fullParty.totalOutstanding ?? party.totalOutstanding ?? 0,
+          totalReceivable:
+            fullParty.totalReceivable ?? party.totalReceivable ?? 0,
+          totalPayable:
+            fullParty.totalPayable ?? party.totalPayable ?? 0,
+          classification:
+            fullParty.classification ?? party.classification ?? "dr",
+        });
+      }
     } catch (error) {
       setSelectionError(getErrorMessage(error));
     } finally {
@@ -270,7 +275,7 @@ export function VoucherPartyModal({
                 </View>
               }
               ListFooterComponent={
-                !offlineUserId && partiesQuery.isFetchingNextPage ? (
+                activePartiesQuery.isFetchingNextPage ? (
                   <ActivityIndicator className="py-4" color="#134074" />
                 ) : null
               }
