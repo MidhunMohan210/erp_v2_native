@@ -20,6 +20,18 @@ export type OfflineProductPage = {
   hasMore: boolean;
 };
 
+export type OfflineSaleOrderProductSummary = OfflineProductSummary & {
+  brand?: string;
+  category?: string;
+  base_unit?: string;
+};
+
+export type OfflineSaleOrderProductPage = {
+  items: OfflineSaleOrderProductSummary[];
+  page: number;
+  hasMore: boolean;
+};
+
 export type OfflineProductFilters = {
   brandId?: string;
   categoryId?: string;
@@ -209,6 +221,35 @@ export async function listOfflineProductPage(
        json_extract(product_data, '$.product_code') AS product_code,
        json_extract(product_data, '$.product_source') AS product_source
      FROM offline_product WHERE company_id = ?${searchClause}
+     ORDER BY product_name COLLATE NOCASE, product_id LIMIT ? OFFSET ?`,
+    ...values, limit + 1, (page - 1) * limit,
+  );
+  return { items: rows.slice(0, limit), page, hasMore: rows.length > limit };
+}
+
+/** Filter in SQLite before paging; only visible fields leave the database. */
+export async function listOfflineSaleOrderProductPage(
+  database: SQLiteDatabase,
+  companyId: string,
+  filters: OfflineProductFilters,
+  page: number,
+  limit: number,
+): Promise<OfflineSaleOrderProductPage> {
+  const clauses = ["company_id = ?"];
+  const values: (string | number)[] = [companyId];
+  if (filters.brandId) { clauses.push("brand_id = ?"); values.push(filters.brandId); }
+  if (filters.categoryId) { clauses.push("category_id = ?"); values.push(filters.categoryId); }
+  if (filters.subCategoryId) { clauses.push("sub_category_id = ?"); values.push(filters.subCategoryId); }
+  if (filters.search?.trim()) {
+    clauses.push("product_name LIKE ? COLLATE NOCASE");
+    values.push(`%${filters.search.trim()}%`);
+  }
+  const rows = await database.getAllAsync<OfflineSaleOrderProductSummary>(
+    `SELECT product_id AS _id, product_name,
+       COALESCE(json_extract(product_data, '$.brand.brand'), '') AS brand,
+       COALESCE(json_extract(product_data, '$.category.category'), '') AS category,
+       json_extract(product_data, '$.base_unit') AS base_unit
+     FROM offline_product WHERE ${clauses.join(" AND ")}
      ORDER BY product_name COLLATE NOCASE, product_id LIMIT ? OFFSET ?`,
     ...values, limit + 1, (page - 1) * limit,
   );

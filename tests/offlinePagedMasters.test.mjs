@@ -119,6 +119,7 @@ test("paged Offline hooks keep user, company, and search separate from Online qu
       getSavedOfflineProducts: async () => [],
       getOfflineProductPage: async (...args) => { calls.push(["product", ...args]); return { items: [], page: args[3], hasMore: false }; },
     },
+    "@/offline/saleOrderMasters.service": {},
     "@/services/product.service": { productService: { getProducts: async () => { throw new Error("Online API called"); } } },
   });
   const party = partyHooks.useInfiniteOfflinePartyListQuery("user-a", "company-a", "Acme", true);

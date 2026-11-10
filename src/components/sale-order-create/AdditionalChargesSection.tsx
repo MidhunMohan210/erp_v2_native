@@ -11,7 +11,7 @@ import { Check, ChevronRight, ReceiptText, X } from "lucide-react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useAdditionalChargeListQuery } from "@/hooks/queries/additionalChargeQueries";
+import { useAdditionalChargeListQuery, useOfflineSaleOrderAdditionalCharges } from "@/hooks/queries/additionalChargeQueries";
 import type {
   AdditionalChargeAction,
   AdditionalChargeMaster,
@@ -26,6 +26,8 @@ import {
 
 type AdditionalChargesSectionProps = {
   companyId: string;
+  offlineUserId?: string;
+  onlineEnabled?: boolean;
   hasItems: boolean;
   taxType: SaleTaxType;
   selectedCharges: SaleOrderAdditionalCharge[];
@@ -76,6 +78,8 @@ function findSelectedCharge(
 
 export function AdditionalChargesSection({
   companyId,
+  offlineUserId,
+  onlineEnabled = true,
   hasItems,
   taxType,
   selectedCharges, //Contains the charges currently saved in the voucher draft.
@@ -91,15 +95,17 @@ export function AdditionalChargesSection({
   const [isOpen, setIsOpen] = useState(false);
   const [draftCharges, setDraftCharges] =
     useState<SaleOrderAdditionalCharge[]>(selectedCharges);
-  const chargesQuery = useAdditionalChargeListQuery(
+  const onlineCharges = useAdditionalChargeListQuery(
     companyId,
-    isOpen && hasItems,
+    isOpen && hasItems && onlineEnabled && !offlineUserId,
   );
+  const offlineCharges = useOfflineSaleOrderAdditionalCharges(offlineUserId ?? "", companyId, isOpen && hasItems && Boolean(offlineUserId));
+  const chargesQuery = offlineUserId ? offlineCharges : onlineCharges;
 
   useEffect(() => {
     setIsOpen(false);
     setDraftCharges([]);
-  }, [companyId]);
+  }, [companyId, offlineUserId]);
 
   const previewText = useMemo(
     () =>
@@ -126,6 +132,7 @@ export function AdditionalChargesSection({
   };
 
   const toggleCharge = (master: AdditionalChargeMaster) => {
+    if (offlineUserId && !offlineCharges.data?.some((charge) => charge._id === master._id)) return;
     setDraftCharges((current) => {
       const selectedCharge = findSelectedCharge(current, master);
       //When the charge is already selected
@@ -159,10 +166,12 @@ export function AdditionalChargesSection({
   };
 
   const saveCharges = () => {
+    if (offlineUserId && !offlineCharges.data) return;
     // A checked master without an entered amount is not a valid saved charge.
     // Explicit values such as "0" remain valid because they are not blank.
-    const chargesWithAmounts = draftCharges.filter(
-      (charge) => charge.value.trim() !== "",
+    const chargesWithAmounts = draftCharges.filter((charge) =>
+      charge.value.trim() !== "" && (!offlineUserId || offlineCharges.data?.some((master) =>
+        Boolean(findSelectedCharge([charge], master)))),
     );
     onSave(chargesWithAmounts);
     setIsOpen(false);
@@ -202,7 +211,7 @@ export function AdditionalChargesSection({
       </View>
 
       <Modal
-        visible={isOpen}
+        visible={isOpen && (Boolean(offlineUserId) || onlineEnabled)}
         transparent
         animationType="slide"
         onRequestClose={closeSheet}

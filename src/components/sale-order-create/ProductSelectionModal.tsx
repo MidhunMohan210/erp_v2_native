@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -27,7 +27,10 @@ import {
   productQueryKeys,
   useInfiniteProductListQuery,
   usePriceLevelListQuery,
+  useInfiniteOfflineSaleOrderProducts,
+  useOfflineSaleOrderPriceLevels,
 } from "@/hooks/queries/productQueries";
+import { getOfflineSaleOrderProduct } from "@/offline/saleOrderMasters.service";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { productService } from "@/services/product.service";
 import type { PriceLevel, Product } from "@/types/product";
@@ -47,7 +50,6 @@ import {
 import { PriceLevelSelectionModal } from "@/components/sale-order-create/PriceLevelSelectionModal";
 import { RepriceConfirmationSheet } from "@/components/sale-order-create/RepriceConfirmationSheet";
 import { SaleOrderItemEditModal } from "@/components/sale-order-create/SaleOrderItemEditModal";
-import reactotron from "reactotron-react-native";
 
 const PAGE_SIZE = 20;
 const EMPTY_FILTERS: ProductFilters = {
@@ -59,6 +61,8 @@ const EMPTY_FILTERS: ProductFilters = {
 type ProductSelectionModalProps = {
   visible: boolean;
   companyId: string;
+  offlineUserId?: string;
+  onlineEnabled?: boolean;
   partyId: string;
   taxType: SaleTaxType;
   selectedPriceLevel: PriceLevel | null;
@@ -93,6 +97,8 @@ function formatMoney(value: number): string {
 export function ProductSelectionModal({
   visible,
   companyId,
+  offlineUserId,
+  onlineEnabled = true,
   partyId, //used to find the party’s previous sale price
   taxType, //used while recalculating item tax and totals
   selectedPriceLevel, //currently selected price level
@@ -101,6 +107,8 @@ export function ProductSelectionModal({
   onConfirm,
 }: ProductSelectionModalProps) {
   const insets = useSafeAreaInsets();
+  const currentScope = useRef("");
+  currentScope.current = `${offlineUserId ?? "online"}:${companyId}:${partyId}:${visible}:${onlineEnabled}`;
   const queryClient = useQueryClient();
   const [searchText, setSearchText] = useState("");
   const [loadingProductId, setLoadingProductId] = useState("");
@@ -148,7 +156,7 @@ export function ProductSelectionModal({
     setStagedItems(items.map((item) => ({ ...item })));
     setDraftPriceLevel(selectedPriceLevel);
     setEditingItemId("");
-  }, [items, selectedPriceLevel, visible]);
+  }, [items, selectedPriceLevel, visible, companyId, offlineUserId]);
 
   // A company change must not reuse product IDs from another company's masters.
   useEffect(() => {
@@ -158,18 +166,26 @@ export function ProductSelectionModal({
     setIsRepriceConfirmationOpen(false);
     setPendingPriceLevel(null);
     setEditingItemId("");
-  }, [companyId]);
+  }, [companyId, offlineUserId]);
 
-  const productsQuery = useInfiniteProductListQuery({
+  const onlineProducts = useInfiniteProductListQuery({
     cmp_id: companyId,
     limit: PAGE_SIZE,
     search: debouncedSearch,
     brand: filters.brandId,
     category: filters.categoryId,
     subcategory: filters.subcategoryId,
-    enabled: visible && Boolean(companyId) && Boolean(partyId),
+    enabled: visible && onlineEnabled && !offlineUserId && Boolean(companyId) && Boolean(partyId),
   });
-  const priceLevelsQuery = usePriceLevelListQuery(companyId, visible);
+  const offlineProducts = useInfiniteOfflineSaleOrderProducts(
+    offlineUserId ?? "", companyId,
+    { search: debouncedSearch, brandId: filters.brandId, categoryId: filters.categoryId, subCategoryId: filters.subcategoryId },
+    visible && Boolean(offlineUserId) && Boolean(partyId),
+  );
+  const productsQuery = offlineUserId ? offlineProducts : onlineProducts;
+  const onlinePriceLevels = usePriceLevelListQuery(companyId, visible && onlineEnabled && !offlineUserId);
+  const offlinePriceLevels = useOfflineSaleOrderPriceLevels(offlineUserId ?? "", companyId, visible && Boolean(offlineUserId));
+  const priceLevelsQuery = offlineUserId ? offlinePriceLevels : onlinePriceLevels;
 
   // Combines products from all fetched pages into one array; useMemo avoids rebuilding it unless query data changes. item data comes inside pages, which is an array of pages. Each page has an items array. So we flatten the pages into one array of items.
   const products = useMemo(
@@ -182,10 +198,8 @@ export function ProductSelectionModal({
     void productsQuery.fetchNextPage();
   };
 
-  //   1. Selected price level
-  // 2. Party last-sale price
-  // 3. Global last-sale price
-  // 4. Manual price, starting at 0
+  // Online falls back through party LSP, global LSP, then manual 0.
+  // Offline uses manual 0 when no price level is selected.
   const resolveInitialRate = async (
     product: Product,
   ): Promise<{ rate: number; source: SaleOrderItem["initialPriceSource"] }> => {
@@ -196,6 +210,8 @@ export function ProductSelectionModal({
         source: "priceLevel",
       };
     }
+    // LSP needs the API, so an Offline product starts with an editable zero rate.
+    if (offlineUserId) return { rate: 0, source: "manual" };
     //Priority 2: Party last-sale price
     const partyRate = await productService.getPartyLastSalePrice(
       partyId,
@@ -242,19 +258,27 @@ export function ProductSelectionModal({
       return;
     }
 
+    const scope = currentScope.current;
     try {
       setLoadingProductId(productId);
       setAddError("");
-      const fullProduct = await queryClient.fetchQuery({
-        queryKey: productQueryKeys.detail(productId),
+      const fullProduct = offlineUserId
+        ? await getOfflineSaleOrderProduct(offlineUserId, companyId, productId)
+        : await queryClient.fetchQuery({
+        queryKey: productQueryKeys.detail(productId, companyId),
         queryFn: ({ signal }) =>
           // React Query provides signal so the API request can be cancelled when no longer needed.
 
           productService.getProductById(productId, { signal , cmp_id: companyId}),
         staleTime: 30_000,
       });
+      if (scope !== currentScope.current) return;
       const productDetail = { ...product, ...fullProduct };
+      if (offlineUserId && draftPriceLevel && !priceLevelsQuery.data?.some((level) => level._id === draftPriceLevel._id)) {
+        throw new Error("The selected offline Price Level is unavailable. Choose a downloaded level.");
+      }
       const pricing = await resolveInitialRate(productDetail);
+      if (scope !== currentScope.current) return;
       const newItem = createSaleOrderItem(productDetail, {
         rate: pricing.rate,
         priceSource: pricing.source,
@@ -263,7 +287,7 @@ export function ProductSelectionModal({
       });
       setStagedItems((current) => [...current, newItem]);
     } catch (error) {
-      setAddError(getErrorMessage(error));
+      if (scope === currentScope.current) setAddError(getErrorMessage(error));
     } finally {
       setLoadingProductId("");
     }
@@ -317,6 +341,7 @@ export function ProductSelectionModal({
   };
 
   const applyPriceLevel = (priceLevel: PriceLevel | null) => {
+    if (offlineUserId && priceLevel && !priceLevelsQuery.data?.some((level) => level._id === priceLevel._id)) return;
     const hasChanged = priceLevel?._id !== draftPriceLevel?._id;
     if (!hasChanged) return;
 
@@ -374,6 +399,10 @@ export function ProductSelectionModal({
   };
 
   const handleContinue = () => {
+    if (offlineUserId && draftPriceLevel && !priceLevelsQuery.data?.some((level) => level._id === draftPriceLevel._id)) {
+      setAddError("The selected offline Price Level is unavailable. Choose a downloaded level.");
+      return;
+    }
     onConfirm(stagedItems, draftPriceLevel);
     onClose();
   };
@@ -730,6 +759,8 @@ export function ProductSelectionModal({
       <ProductFilterModal
         visible={visible && isFilterOpen}
         companyId={companyId}
+        offlineUserId={offlineUserId}
+        onlineEnabled={onlineEnabled}
         appliedFilters={filters}
         onClose={() => setIsFilterOpen(false)}
         onApply={setFilters}

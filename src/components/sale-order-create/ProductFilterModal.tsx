@@ -14,6 +14,7 @@ import {
   useBrandListQuery,
   useCategoryListQuery,
   useSubcategoryListQuery,
+  useOfflineSaleOrderProductFilters,
 } from "@/hooks/queries/productQueries";
 import type { ProductFilterOption } from "@/types/product";
 
@@ -26,6 +27,8 @@ export type ProductFilters = {
 type ProductFilterModalProps = {
   visible: boolean;
   companyId: string;
+  offlineUserId?: string;
+  onlineEnabled?: boolean;
   appliedFilters: ProductFilters;
   onClose: () => void;
   onApply: (filters: ProductFilters) => void;
@@ -85,19 +88,28 @@ function FilterChips({
 export function ProductFilterModal({
   visible,
   companyId,
+  offlineUserId,
+  onlineEnabled = true,
   appliedFilters,
   onClose,
   onApply,
 }: ProductFilterModalProps) {
   const insets = useSafeAreaInsets();
   const [draftFilters, setDraftFilters] = useState(appliedFilters);
-  const brandsQuery = useBrandListQuery(companyId, visible);
-  const categoriesQuery = useCategoryListQuery(companyId, visible);
-  const subcategoriesQuery = useSubcategoryListQuery(companyId, visible);
+  const isOffline = Boolean(offlineUserId);
+  const onlineBrands = useBrandListQuery(companyId, visible && onlineEnabled && !isOffline);
+  const onlineCategories = useCategoryListQuery(companyId, visible && onlineEnabled && !isOffline);
+  const onlineSubcategories = useSubcategoryListQuery(companyId, visible && onlineEnabled && !isOffline);
+  const offlineBrands = useOfflineSaleOrderProductFilters(offlineUserId ?? "", companyId, "brand", visible && isOffline);
+  const offlineCategories = useOfflineSaleOrderProductFilters(offlineUserId ?? "", companyId, "category", visible && isOffline);
+  const offlineSubcategories = useOfflineSaleOrderProductFilters(offlineUserId ?? "", companyId, "subcategory", visible && isOffline);
+  const brandsQuery = isOffline ? offlineBrands : onlineBrands;
+  const categoriesQuery = isOffline ? offlineCategories : onlineCategories;
+  const subcategoriesQuery = isOffline ? offlineSubcategories : onlineSubcategories;
 
   useEffect(() => {
     if (visible) setDraftFilters(appliedFilters);
-  }, [appliedFilters, visible]);
+  }, [appliedFilters, visible, companyId, offlineUserId]);
 
   const visibleSubcategories = useMemo(() => {
     if (!draftFilters.categoryId) return [];

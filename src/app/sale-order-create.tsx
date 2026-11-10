@@ -70,6 +70,7 @@ import {
 import type { Party } from "@/types/party";
 import type { PriceLevel } from "@/types/product";
 import type {
+  SaleOrderAdditionalCharge,
   SaleOrderDespatchDetails,
   SaleOrderItem,
 } from "@/types/saleOrder";
@@ -323,9 +324,28 @@ export default function SaleOrderCreateScreen() {
     items: SaleOrderItem[],
     priceLevel: PriceLevel | null,
   ) => {
+    const current = store.getState();
+    if (
+      !isVoucherContextActive(createVoucherOperationContext(userId, cmp_id)) ||
+      current.appMode.mode !== masterMode ||
+      current.voucherDraft.voucherType !== "saleOrder" ||
+      current.voucherDraft.companyId !== cmp_id ||
+      (isOffline && items.some((item) => !item.id))
+    ) return;
     dispatch(setVoucherPriceLevel(priceLevel));
     dispatch(setVoucherItems(items));
     setIsProductModalOpen(false);
+  };
+
+  const handleSaveAdditionalCharges = (charges: SaleOrderAdditionalCharge[]) => {
+    const current = store.getState();
+    if (
+      !isVoucherContextActive(createVoucherOperationContext(userId, cmp_id)) ||
+      current.appMode.mode !== masterMode ||
+      current.voucherDraft.voucherType !== "saleOrder" ||
+      current.voucherDraft.companyId !== cmp_id
+    ) return;
+    dispatch(setVoucherAdditionalCharges(charges));
   };
 
   const handleIncrementItem = (item: SaleOrderItem) => {
@@ -665,14 +685,14 @@ export default function SaleOrderCreateScreen() {
         <View className="mt-3">
           <AdditionalChargesSection
             companyId={cmp_id}
+            offlineUserId={isOffline ? userId : undefined}
+            onlineEnabled={masterMode === "online"}
             hasItems={voucherDraft.items.length > 0}
             taxType={voucherDraft.taxType}
             selectedCharges={voucherDraft.additionalCharges}
             totals={voucherDraft.additionalChargeTotals}
-            disabled={isDraftLocked}
-            onSave={(charges) =>
-              dispatch(setVoucherAdditionalCharges(charges))
-            }
+            disabled={isDraftLocked || masterMode === "unavailable"}
+            onSave={handleSaveAdditionalCharges}
           />
         </View>
 
@@ -729,8 +749,10 @@ export default function SaleOrderCreateScreen() {
       />
 
       <ProductSelectionModal
-        visible={isProductModalOpen}
+        visible={isProductModalOpen && masterMode !== "unavailable"}
         companyId={cmp_id}
+        offlineUserId={isOffline ? userId : undefined}
+        onlineEnabled={masterMode === "online"}
         partyId={voucherDraft.selectedParty?._id ?? ""}
         taxType={voucherDraft.taxType}
         selectedPriceLevel={voucherDraft.selectedPriceLevel}

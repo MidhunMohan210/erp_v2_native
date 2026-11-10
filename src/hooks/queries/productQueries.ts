@@ -2,6 +2,9 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 
 import { QUERY_KEYS } from "@/constants/queryKeys";
 import { getOfflineProductPage, getSavedOfflineProducts } from "@/offline/product/offlineProductList.service";
+import { getOfflineSaleOrderPriceLevels, getOfflineSaleOrderProductFilters, getOfflineSaleOrderProductPage } from "@/offline/saleOrderMasters.service";
+import type { OfflineProductFilters } from "@/offline/product/productMasterRepository";
+import type { FilterType } from "@/offline/productFilter/productFilterMasterRepository";
 import { productService } from "@/services/product.service";
 import type { CreateProductPayload } from "@/types/product";
 
@@ -70,6 +73,37 @@ export function useInfiniteOfflineProductListQuery(
       getOfflineProductPage(userId, companyId, search, pageParam, 20),
     initialPageParam: 1,
     getNextPageParam: (lastPage) => lastPage.hasMore ? lastPage.page + 1 : undefined,
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
+
+export function useInfiniteOfflineSaleOrderProducts(
+  userId: string, companyId: string, filters: OfflineProductFilters, enabled: boolean,
+) {
+  return useInfiniteQuery({
+    queryKey: ["offline-sale-order-products", userId, companyId, filters],
+    queryFn: ({ pageParam = 1 }) =>
+      getOfflineSaleOrderProductPage(userId, companyId, filters, pageParam, 20),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => lastPage.hasMore ? lastPage.page + 1 : undefined,
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
+
+export function useOfflineSaleOrderPriceLevels(userId: string, companyId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["offline-sale-order-price-levels", userId, companyId],
+    queryFn: () => getOfflineSaleOrderPriceLevels(userId, companyId),
+    enabled: Boolean(userId) && Boolean(companyId) && enabled,
+  });
+}
+
+export function useOfflineSaleOrderProductFilters(
+  userId: string, companyId: string, type: FilterType, enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["offline-sale-order-product-filters", userId, companyId, type],
+    queryFn: () => getOfflineSaleOrderProductFilters(userId, companyId, type),
     enabled: Boolean(userId) && Boolean(companyId) && enabled,
   });
 }
