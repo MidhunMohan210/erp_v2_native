@@ -9,6 +9,7 @@ type VoucherPartySelectorProps = {
   disabled?: boolean;
   locked?: boolean;
   lockedMessage?: string;
+  showOutstanding?: boolean;
   // Receipts settle debit bills only, so they show gross receivable rather than net balance.
   outstandingMode?: "net" | "receivable";
 };
@@ -30,6 +31,7 @@ export function VoucherPartySelector({
   disabled = false,
   locked = false,
   lockedMessage = "Customer cannot be changed",
+  showOutstanding = true,
   outstandingMode = "net",
 }: VoucherPartySelectorProps) {
   const contact =
@@ -73,7 +75,7 @@ export function VoucherPartySelector({
           </Text>
         </View>
       ) : null}
-      {selectedParty && (outstandingMode === "receivable" || selectedParty.totalOutstanding != null) ? (
+      {showOutstanding && selectedParty && (outstandingMode === "receivable" || selectedParty.totalOutstanding != null) ? (
         <View className="mt-3 flex-row items-center justify-between border-t border-slate-100 pt-3">
           <Text className="text-[11px] text-slate-500">{outstandingMode === "receivable" ? "Outstanding debit balance" : "Outstanding balance"}</Text>
           <Text className="text-[12px] font-bold text-[#134074]">{formatOutstanding(selectedParty, outstandingMode)}</Text>

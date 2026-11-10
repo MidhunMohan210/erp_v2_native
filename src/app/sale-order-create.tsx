@@ -649,8 +649,10 @@ export default function SaleOrderCreateScreen() {
         </VoucherCreateHeader>
 
         <View className="mt-4">
+          {/* Offline Party masters do not include a current ledger balance. */}
           <VoucherPartySelector
             selectedParty={voucherDraft.selectedParty}
+            showOutstanding={masterMode === "online"}
             disabled={!cmp_id || masterMode === "unavailable" || isDraftLocked}
             onPress={() => setIsPartyModalOpen(true)}
           />
