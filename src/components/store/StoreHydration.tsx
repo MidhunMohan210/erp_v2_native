@@ -14,6 +14,20 @@ import {
   isCurrentAuthGeneration,
 } from "@/services/authSessionGeneration";
 
+// `StoreHydration` prepares the Redux store when the app starts.
+
+// It runs in the background and has no UI (`return null`). Its main duties are:
+
+// 1. Restore the saved login user and token from SecureStore.
+// 2. Restore the selected company after confirming it is still available.
+// 3. Restore the app mode, such as offline mode, after user and company are ready.
+// 4. For an offline session, check whether offline authorization is still valid:
+//    - when offline mode starts
+//    - when the app returns to the foreground
+//    - when the 7-day expiry time is reached
+
+// It is mounted once near the root of the app in [_layout.tsx].
+
 export function StoreHydration() {
   const dispatch = useAppDispatch();
   const userId = useAppSelector((state) => state.auth.user?._id);
@@ -81,6 +95,8 @@ export function StoreHydration() {
     };
 
     void check();
+    //For returning to the foreground: Android tells React Native that the app state changed. 
+    // React Native exposes that signal through AppState. We explicitly listen to it here:
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") void check();
     });

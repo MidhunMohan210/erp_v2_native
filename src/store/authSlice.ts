@@ -483,20 +483,26 @@ export const checkOfflineAuthorization = (): AppThunk<Promise<number | null>> =>
     return authorization.verifiedAt + OFFLINE_AUTHORIZATION_VALIDITY_MS;
   };
 
-// Restore order when the app opens:
-// → remember the current session generation
-// → wait in the auth queue, then read saved token and user together
-// → stop if a newer login or logout started while reading
-// → when there is no token, safely clear the incomplete saved session
-// → ask the backend whether the saved token is valid
-// → on 401 or 403, safely clear the saved session
-// → on success, save the backend's latest user details, start a session,
-//   update Redux, and open that user's encrypted SQLite database
-// → in saved Offline mode, validate the protected authorization and masters
-// → in Online mode, require /auth/me; a network failure does not change modes
-// Every later step checks its generation so old restore work cannot affect a
-// newer login. Clearing a session closes only the active database connection;
-// it does not delete encrypted database files, keys, or pending submissions.
+/**
+ * Restore the previous user session when the app restarts.
+ *
+ * FLOW:
+ * 1. Read saved user and token from SecureStore.
+ * 2. Offline mode:
+ *    - Verify saved authorization, company, and 7-day expiry.
+ *    - Check downloaded masters.
+ *    - Restore the session without calling the backend.
+ * 3. Online mode:
+ *    - Verify the token using /auth/me.
+ *    - Restore the session after successful verification.
+ *
+ * SAFETY:
+ * - Session generation prevents old async operations from
+ *   modifying a newer login/logout session.
+ * - Invalid or expired authorization ends the session.
+ * - Offline SQLite data is preserved even if restoration fails.
+ * - Never automatically switch between Online and Offline modes.
+ */
 export const rehydrateAuth = (): AppThunk => async (dispatch) => {
   const restoreGeneration = getCurrentAuthGeneration();
   let token: string | null = null;
