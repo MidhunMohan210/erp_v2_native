@@ -18,10 +18,12 @@ import type {
   VoucherType,
 } from "@/types/voucher";
 import {
-  calculateSaleOrderItems,
   repriceSaleOrderItemForPriceLevel,
 } from "@/utils/saleOrder";
-import { calculateAdditionalChargeTotals } from "@/utils/additionalCharge";
+import {
+  calculateSaleOrderChargesPreview,
+  calculateSaleOrderItemsPreview,
+} from "@/utils/saleOrderFinancial";
 
 export type VoucherDraftState = {
   voucherType: VoucherType | null;
@@ -105,11 +107,11 @@ const emptyAdditionalChargeTotals: SaleOrderAdditionalChargeTotals = {
 };
 
 function recalculateDraftItems(state: VoucherDraftState) {
-  const calculation = calculateSaleOrderItems(state.items, state.taxType);
+  const calculation = calculateSaleOrderItemsPreview(state.items, state.taxType);
   state.items = calculation.items;
   state.itemTotals = calculation.totals;
 
-  const chargeCalculation = calculateAdditionalChargeTotals(
+  const chargeCalculation = calculateSaleOrderChargesPreview(
     state.additionalCharges,
     state.taxType,
     calculation.totals.itemTotal,

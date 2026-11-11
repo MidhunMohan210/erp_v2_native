@@ -418,6 +418,7 @@ export default function SaleOrderEditScreen() {
 
         <View className="mt-4">
           <AdditionalChargesSection
+            useSaleOrderCalculation
             companyId={companyId}
             hasItems={voucherDraft.items.length > 0}
             taxType={voucherDraft.taxType}
@@ -482,6 +483,7 @@ export default function SaleOrderEditScreen() {
       />
 
       <SaleOrderItemEditModal
+        useSaleOrderCalculation
         visible={Boolean(editingItem)}
         item={editingItem}
         taxType={voucherDraft.taxType}

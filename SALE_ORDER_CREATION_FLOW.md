@@ -65,7 +65,7 @@ presentation only.
 29. Selecting charge snapshots and editing add/subtract amounts in a temporary
     mobile sheet
 30. Applying the customer tax type to each selected charge and calculating its
-    signed impact without rounding stored values
+    signed impact from monetary components rounded to two decimals
 31. Saving selected charges to Redux and combining their net impact with the
     item total
 32. Reviewing subtotal, discount, taxable amount, tax, additional charges and
@@ -190,6 +190,8 @@ The current native flow was checked against:
     APIs.
 * `frontend/src/utils/salesCalculation.js`
   * Defines item tax, discount, cess and totals calculations.
+* `backend/services/calculation.service.js`
+  * Defines the authoritative Sale Order monetary rounding and reconciliation rules.
 * `frontend/src/hooks/queries/voucherSeriesQueries.js`
   * Loads voucher series by company and voucher type.
 * `frontend/src/store/slices/transactionSlice.js`
@@ -502,8 +504,8 @@ For every confirmed line:
 5. Percentage cess applies to taxable value.
 6. Additional cess is a per-billed-unit amount.
 7. Line total is taxable value plus GST and cess amounts.
-8. Item amounts and aggregate totals keep their full calculated precision.
-   Native does not round stored calculation results.
+8. Decimal arithmetic retains precision until line base, discount, GST and cess
+   components are finalized at two decimals. Totals sum those rounded components.
 
 Actual quantity is the source quantity while editing a line: changing it also
 copies the value to billed quantity. Billed quantity may then be changed
@@ -514,9 +516,10 @@ The item calculation preview shows the applicable GST and percentage cess rates
 in their row titles. Additional cess is shown separately with its per-unit rate
 because it is not percentage-based.
 
-Preview-only presentation formats rates, percentages and calculated amounts to
-two decimal places. This formatting does not change the underlying item or
-Redux values, and editable input fields continue to use full precision.
+Presentation formats rates, percentages and calculated amounts to two decimal
+places. Editable rate and quantity inputs retain their entered precision.
+Native previews use `src/utils/saleOrderFinancial.ts`; the backend recalculates
+the submitted values and remains authoritative.
 
 Redux recalculates every line, selected charge and combined total whenever the
 customer tax type, price level, quantity, rate, discount, tax-inclusive mode,
@@ -534,7 +537,8 @@ line list or saved charges change.
    additional-charge row.
 6. Subtract rows contribute a negative final impact, including their applicable
    GST.
-7. Charge calculations keep full precision; previews show two decimals.
+7. Charge value and tax components are rounded separately to two decimals;
+   subtract rows store signed tax and final amounts.
 8. `finalAmount = itemTotal + totalAdditionalCharge`.
 9. Changing company or voucher type clears selected charge snapshots. Changing
    the customer tax type recalculates saved charges.

@@ -23,6 +23,7 @@ import {
   calculateAdditionalCharge,
   createAdditionalCharge,
 } from "@/utils/additionalCharge";
+import { calculateSaleOrderChargePreview } from "@/utils/saleOrderFinancial";
 
 type AdditionalChargesSectionProps = {
   companyId: string;
@@ -33,6 +34,7 @@ type AdditionalChargesSectionProps = {
   selectedCharges: SaleOrderAdditionalCharge[];
   totals: SaleOrderAdditionalChargeTotals;
   disabled?: boolean;
+  useSaleOrderCalculation?: boolean;
   onSave: (charges: SaleOrderAdditionalCharge[]) => void;
 };
 
@@ -89,6 +91,7 @@ export function AdditionalChargesSection({
   //   totalAdditionalChargeTax: 18
   // }
   disabled = false,
+  useSaleOrderCalculation = false,
   onSave,
 }: AdditionalChargesSectionProps) {
   const insets = useSafeAreaInsets();
@@ -150,10 +153,14 @@ export function AdditionalChargesSection({
     chargeId: string,
     changes: { value?: string; action?: AdditionalChargeAction },
   ) => {
+    // Sale uses its existing calculation; Sale Order previews follow the backend.
+    const calculateCharge = useSaleOrderCalculation
+      ? calculateSaleOrderChargePreview
+      : calculateAdditionalCharge;
     setDraftCharges((current) =>
       current.map((charge) =>
         charge._id === chargeId
-          ? calculateAdditionalCharge(
+          ? calculateCharge(
               {
                 ...charge,
                 ...changes,

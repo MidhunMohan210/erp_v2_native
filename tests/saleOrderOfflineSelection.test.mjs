@@ -36,8 +36,11 @@ test("mode selection isolates user and company and blocks API while mode restore
 test("an unavailable offline customer can be cleared without carrying its tax mode", () => {
   const draft = loadModule("../src/store/voucherDraftSlice.ts", {
     "@reduxjs/toolkit": require("@reduxjs/toolkit"),
-    "@/utils/saleOrder": { calculateSaleOrderItems: () => ({ items: [], totals: {} }), repriceSaleOrderItemForPriceLevel: (item) => item },
-    "@/utils/additionalCharge": { calculateAdditionalChargeTotals: () => ({ charges: [], totals: {} }) },
+    "@/utils/saleOrder": { repriceSaleOrderItemForPriceLevel: (item) => item },
+    "@/utils/saleOrderFinancial": {
+      calculateSaleOrderItemsPreview: () => ({ items: [], totals: {} }),
+      calculateSaleOrderChargesPreview: () => ({ charges: [], totals: {} }),
+    },
   });
   let state = draft.default(undefined, { type: "init" });
   state = draft.default(state, draft.startVoucherDraft({ voucherType: "saleOrder", companyId: "company-a", transactionDate: "2026-11-10", requestId: "request-a" }));

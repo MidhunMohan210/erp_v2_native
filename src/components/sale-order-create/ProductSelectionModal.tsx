@@ -37,12 +37,15 @@ import type { PriceLevel, Product } from "@/types/product";
 import type { SaleOrderItem } from "@/types/saleOrder";
 import type { SaleTaxType } from "@/types/voucher";
 import {
-  calculateSaleOrderItems,
   createSaleOrderItem,
   getProductId,
   getProductPriceLevelRate,
   repriceSaleOrderItemForPriceLevel,
 } from "@/utils/saleOrder";
+import {
+  calculateSaleOrderItemPreview,
+  calculateSaleOrderItemsPreview,
+} from "@/utils/saleOrderFinancial";
 import {
   ProductFilterModal,
   type ProductFilters,
@@ -240,7 +243,7 @@ export function ProductSelectionModal({
     if (existingItem) {
       setStagedItems(
         (current) =>
-          calculateSaleOrderItems(
+          calculateSaleOrderItemsPreview(
             current.map((item) =>
               item.id === productId
                 ? {
@@ -279,12 +282,15 @@ export function ProductSelectionModal({
       }
       const pricing = await resolveInitialRate(productDetail);
       if (scope !== currentScope.current) return;
-      const newItem = createSaleOrderItem(productDetail, {
-        rate: pricing.rate,
-        priceSource: pricing.source,
-        priceLevelId: draftPriceLevel?._id ?? null,
+      const newItem = calculateSaleOrderItemPreview(
+        createSaleOrderItem(productDetail, {
+          rate: pricing.rate,
+          priceSource: pricing.source,
+          priceLevelId: draftPriceLevel?._id ?? null,
+          taxType,
+        }),
         taxType,
-      });
+      );
       setStagedItems((current) => [...current, newItem]);
     } catch (error) {
       if (scope === currentScope.current) setAddError(getErrorMessage(error));
@@ -302,7 +308,7 @@ export function ProductSelectionModal({
     };
     setStagedItems(
       (current) =>
-        calculateSaleOrderItems(
+        calculateSaleOrderItemsPreview(
           nextItem.actualQty <= 0 && nextItem.billedQty <= 0
             ? current.filter((currentItem) => currentItem.id !== item.id)
             : //Otherwise, the item is updated.
@@ -323,7 +329,7 @@ export function ProductSelectionModal({
 
     setStagedItems(
       (current) =>
-        calculateSaleOrderItems(
+        calculateSaleOrderItemsPreview(
           current.map((item) =>
             priceLevelId
               ? repriceSaleOrderItemForPriceLevel(item, priceLevelId)
@@ -378,7 +384,7 @@ export function ProductSelectionModal({
   const handleSaveEditedItem = (updatedItem: SaleOrderItem) => {
     setStagedItems(
       (current) =>
-        calculateSaleOrderItems(
+        calculateSaleOrderItemsPreview(
           current.map((item) =>
             item.id === updatedItem.id ? updatedItem : item,
           ),
@@ -390,7 +396,7 @@ export function ProductSelectionModal({
   const handleRemoveItem = (itemId: string) => {
     setStagedItems(
       (current) =>
-        calculateSaleOrderItems(
+        calculateSaleOrderItemsPreview(
           current.filter((item) => item.id !== itemId),
           taxType,
         ).items,
@@ -778,6 +784,7 @@ export function ProductSelectionModal({
         onConfirm={confirmRepricing}
       />
       <SaleOrderItemEditModal
+        useSaleOrderCalculation
         visible={visible && Boolean(editingItem)}
         item={editingItem}
         taxType={taxType}

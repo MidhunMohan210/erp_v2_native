@@ -17,6 +17,7 @@ import type {
 } from "@/types/saleOrder";
 import type { SaleTaxType } from "@/types/voucher";
 import { calculateSaleOrderItem } from "@/utils/saleOrder";
+import { calculateSaleOrderItemPreview } from "@/utils/saleOrderFinancial";
 
 type ItemForm = {
   rate: string;
@@ -37,6 +38,7 @@ type SaleOrderItemEditModalProps = {
   onRemove: (itemId: string) => void;
   // Sale edit keeps saved actual and billed quantities independent.
   preserveBilledQtyOnActualChange?: boolean;
+  useSaleOrderCalculation?: boolean;
 };
 
 type NumberInputProps = {
@@ -105,6 +107,7 @@ export function SaleOrderItemEditModal({
   onSave,
   onRemove,
   preserveBilledQtyOnActualChange = false,
+  useSaleOrderCalculation = false,
 }: SaleOrderItemEditModalProps) {
   const insets = useSafeAreaInsets();
   const [form, setForm] = useState<ItemForm>(emptyForm);
@@ -129,7 +132,11 @@ export function SaleOrderItemEditModal({
   const preview = useMemo(() => {
     if (!item) return null;
     const discountValue = Number(form.discountValue) || 0;
-    return calculateSaleOrderItem(
+    // The modal is also used by Sale, which keeps its existing preview rule.
+    const calculateItem = useSaleOrderCalculation
+      ? calculateSaleOrderItemPreview
+      : calculateSaleOrderItem;
+    return calculateItem(
       {
         ...item,
         rate: Number(form.rate) || 0,
@@ -156,7 +163,7 @@ export function SaleOrderItemEditModal({
       },
       taxType,
     );
-  }, [form, item, taxType]);
+  }, [form, item, taxType, useSaleOrderCalculation]);
 
   const handleSave = () => {
     if (!preview) return;

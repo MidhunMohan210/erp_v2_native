@@ -38,6 +38,7 @@
     "@tanstack/react-query": "^5.100.9",
     "axios": "^1.16.0",
     "babel-preset-expo": "~55.0.8",
+    "decimal.js": "^10.6.0",
     "eslint-config-expo": "~55.0.1",
     "expo": "~55.0.26",
     "expo-clipboard": "~55.0.13",

@@ -686,6 +686,7 @@ export default function SaleOrderCreateScreen() {
 
         <View className="mt-3">
           <AdditionalChargesSection
+            useSaleOrderCalculation
             companyId={cmp_id}
             offlineUserId={isOffline ? userId : undefined}
             onlineEnabled={masterMode === "online"}
@@ -764,6 +765,7 @@ export default function SaleOrderCreateScreen() {
       />
 
       <SaleOrderItemEditModal
+        useSaleOrderCalculation
         visible={Boolean(editingItem)}
         item={editingItem}
         taxType={voucherDraft.taxType}
