@@ -9,10 +9,12 @@ import {
 } from "react-native";
 import { FileText } from "lucide-react-native";
 
+import { useOfflineSaleOrderListQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { useTodayTransactionsQuery } from "@/hooks/queries/voucherQueries";
 import { useAppSelector } from "@/store/hooks";
 import type { VoucherListItem, VoucherType } from "@/types/voucher";
-import { getVoucherTypeLabel } from "@/utils/voucher";
+import { getTodayDateString, getVoucherTypeLabel } from "@/utils/voucher";
+import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 
 function formatAmount(amount?: number): string {
   return Number(amount ?? 0).toFixed(2);
@@ -60,6 +62,16 @@ function TransactionRow({ transaction, onPress }: TransactionRowProps) {
         <Text className="mt-0.5 text-[10px] text-slate-400" numberOfLines={1}>
           {transaction.voucher_number || "Voucher"} · {voucherTypeLabel}
         </Text>
+        {transaction.is_offline_local ? (
+          <View className="mt-0.5 flex-row items-center">
+            <Text className="text-[10px] font-semibold text-slate-500">
+              {transaction.local_reference}{" · "}
+            </Text>
+            <Text className="text-[10px] font-semibold text-amber-700">
+              Pending Sync
+            </Text>
+          </View>
+        ) : null}
       </View>
 
       <Text className="ml-3 text-[13px] font-bold text-slate-800">
@@ -74,18 +86,29 @@ export function TodayTransactions() {
   const selectedCompany = useAppSelector(
     (state) => state.company.selectedCompany,
   );
-  const transactionsQuery = useTodayTransactionsQuery(
-    selectedCompany?._id ?? "",
-    Boolean(selectedCompany?._id),
+  const companyId = selectedCompany?._id ?? "";
+  const userId = useAppSelector((state) => state.auth.user?._id ?? "");
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
+  const appMode = useAppSelector((state) => state.appMode);
+  const masterMode = getSaleOrderMasterMode(
+    appMode, userId, companyId, isOfflineSession,
   );
-  const transactions =
-    transactionsQuery.data?.pages.flatMap((page) => page.vouchers) ?? [];
+  const isOffline = masterMode === "offline";
+  const today = getTodayDateString();
+  const onlineQuery = useTodayTransactionsQuery(companyId, masterMode === "online");
+  const offlineQuery = useOfflineSaleOrderListQuery(userId, companyId, today, isOffline);
+  const transactionsQuery = isOffline ? offlineQuery : onlineQuery;
+  const transactions = masterMode === "unavailable"
+    ? []
+    : transactionsQuery.data?.pages.flatMap((page) => page.vouchers) ?? [];
 
   const openTransaction = (transaction: VoucherListItem) => {
     if (transaction.voucher_type === "saleOrder") {
       router.push({
         pathname: "/sale-order-detail",
-        params: { id: transaction._id },
+        params: transaction.is_offline_local
+          ? { id: transaction._id, local: "1" }
+          : { id: transaction._id },
       });
       return;
     }
@@ -107,7 +130,8 @@ export function TodayTransactions() {
   };
 
   const handleLoadMore = () => {
-    if (transactionsQuery.hasNextPage && !transactionsQuery.isFetchingNextPage) {
+    if (masterMode !== "unavailable" &&
+        transactionsQuery.hasNextPage && !transactionsQuery.isFetchingNextPage) {
       transactionsQuery.fetchNextPage();
     }
   };
@@ -143,7 +167,9 @@ export function TodayTransactions() {
               transactionsQuery.isRefetching &&
               !transactionsQuery.isFetchingNextPage
             }
-            onRefresh={() => void transactionsQuery.refetch()}
+            onRefresh={() => {
+              if (masterMode !== "unavailable") void transactionsQuery.refetch();
+            }}
             tintColor="#134074"
             colors={["#134074"]}
           />
@@ -166,6 +192,15 @@ export function TodayTransactions() {
         {transactionsQuery.isLoading ? (
           <View className="items-center py-5">
             <ActivityIndicator color="#134074" />
+          </View>
+        ) : isOffline && transactionsQuery.isError ? (
+          <View className="flex-1 items-center justify-center px-6">
+            <Text className="text-center text-[12px] text-slate-500">
+              Could not read saved transactions.
+            </Text>
+            <Pressable onPress={() => void transactionsQuery.refetch()} className="mt-3 px-4 py-2">
+              <Text className="text-[12px] font-semibold text-[#134074]">Try again</Text>
+            </Pressable>
           </View>
         ) : transactions.length > 0 ? (
           transactions.map((transaction) => (
