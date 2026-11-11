@@ -9,6 +9,12 @@ import { toast } from "sonner-native";
 
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { getOfflineVoucherParty } from "@/offline/party/offlineVoucherParty.service";
+import {
+  prepareOfflineSaleOrderAttempt,
+  saveOfflineSaleOrderAttempt,
+  validateOfflineSaleOrderMasters,
+  type OfflineSaleOrderAttempt,
+} from "@/offline/vouchers/offlineSaleOrderCreate.service";
 import { AdditionalChargesSection } from "@/components/sale-order-create/AdditionalChargesSection";
 import { DespatchDetailsSection } from "@/components/sale-order-create/DespatchDetailsSection";
 import { ProductSelectionModal } from "@/components/sale-order-create/ProductSelectionModal";
@@ -114,7 +120,11 @@ export default function SaleOrderCreateScreen() {
   //Until that check is ready, it says unavailable and waits.
   const isOffline = masterMode === "offline";
   const frozenPayload = voucherDraft.submittedPayload;
-  const isDraftLocked = frozenPayload !== null;
+  const [offlineAttempt, setOfflineAttempt] = useState<OfflineSaleOrderAttempt | null>(null);
+  const offlineAttemptRef = useRef<OfflineSaleOrderAttempt | null>(null);
+  const [isOfflineSaving, setIsOfflineSaving] = useState(false);
+  const [offlineSaveError, setOfflineSaveError] = useState("");
+  const isDraftLocked = frozenPayload !== null || offlineAttempt !== null || isOfflineSaving;
   const [isSeriesModalOpen, setIsSeriesModalOpen] = useState(false);
   const [isPartyModalOpen, setIsPartyModalOpen] = useState(false);
   const [isDespatchModalOpen, setIsDespatchModalOpen] = useState(false);
@@ -159,6 +169,9 @@ export default function SaleOrderCreateScreen() {
   }, [navigation]);
 
   useEffect(() => {
+    offlineAttemptRef.current = null;
+    setOfflineAttempt(null);
+    setOfflineSaveError("");
     if (!cmp_id) {
       dispatch(resetVoucherDraft());
       return;
@@ -540,6 +553,49 @@ export default function SaleOrderCreateScreen() {
 
     isSubmittingRef.current = true;
     try {
+      if (isOffline) {
+        const context = createVoucherOperationContext(userId, cmp_id);
+        setIsOfflineSaving(true);
+        try {
+          //There is an earlier Online Create request whose result still needs to be resolved.
+          //he app refuses to save this order offline. 
+          // Otherwise, the same order might exist on the server and be saved locally as a second order
+          if (frozenPayload) {
+            throw new Error("Finish the pending Online Sale Order before saving offline.");
+          }
+          /// attempt creates the payload and display snapshot, 
+          // and checks that the selected series and customer still exist in SQLite.
+          let attempt = offlineAttemptRef.current;
+          if (!attempt) {
+            attempt = prepareOfflineSaleOrderAttempt(
+              userId, cmp_id, voucherDraft, Crypto.randomUUID(), Crypto.randomUUID(),
+            );
+            // validate if masters are present in SQLite before saving the attempt. This is a final check before saving offline.
+            await validateOfflineSaleOrderMasters(attempt);
+            if (!isVoucherContextActive(context)) return;
+            offlineAttemptRef.current = attempt;
+            setOfflineAttempt(attempt);
+          }
+          setOfflineSaveError("");
+          await saveOfflineSaleOrderAttempt(attempt);
+          if (!isVoucherContextActive(context)) return;
+          await queryClient.invalidateQueries({ queryKey: ["offline-vouchers"] });
+          if (!isVoucherContextActive(context)) return;
+          toast.success("Sales Order saved offline. Pending synchronization.");
+          dispatch(resetVoucherDraft());
+          isBackConfirmedRef.current = true;
+          router.replace({ pathname: "/daybook", params: { focusDate: attempt.voucherDate } });
+        } catch (error) {
+          if (isVoucherContextActive(context)) {
+            const message = getCreateErrorMessage(error);
+            setOfflineSaveError(message);
+            toast.error(message);
+          }
+        } finally {
+          setIsOfflineSaving(false);
+        }
+        return;
+      }
       if (frozenPayload) {
         await submitFrozenSaleOrderPayload(frozenPayload);
         return;
@@ -599,12 +655,24 @@ export default function SaleOrderCreateScreen() {
   const isCreateDisabled =
     !cmp_id ||
     masterMode === "unavailable" ||
+    (!isOffline && offlineAttempt !== null) ||
     !activeSeriesQuery.isSuccess ||
     (isOffline && !series.some((item) => item._id === voucherDraft.selectedSeries?._id)) ||
     !voucherDraft.selectedSeries ||
     !voucherDraft.transactionDate ||
     !voucherDraft.selectedParty ||
     voucherDraft.items.length === 0;
+
+  let submitActionLabel = frozenPayload ? "Retry Sale Order" : "Create Sale Order";
+  let submitError = createSaleOrderMutation.error
+    ? getCreateErrorMessage(createSaleOrderMutation.error)
+    : "";
+  if (isOffline) {
+    submitActionLabel = offlineAttempt ? "Retry Offline Save" : "Save Offline";
+    submitError = offlineSaveError;
+  } else if (offlineAttempt) {
+    submitError = "Return to Offline mode to retry this save.";
+  }
 
   return (
     <View className="flex-1 bg-slate-50">
@@ -622,7 +690,7 @@ export default function SaleOrderCreateScreen() {
       >
         <VoucherCreateHeader
           title="Sale Order"
-          description="Choose the transaction date and voucher number."
+          description={isOffline ? "Choose the transaction date. Number assigned on sync." : "Choose the transaction date and voucher number."}
           transactionDate={voucherDraft.transactionDate}
           onTransactionDateChange={handleTransactionDateChange}
           isDateDisabled={!cmp_id || isDraftLocked}
@@ -641,6 +709,7 @@ export default function SaleOrderCreateScreen() {
           ) : (
             <VoucherSeriesSelector
               selectedSeries={voucherDraft.selectedSeries}
+              displayNumber={isOffline ? "Assigned on Sync" : undefined}
               onPress={() => {
                 if (!isDraftLocked) setIsSeriesModalOpen(true);
               }}
@@ -709,16 +778,12 @@ export default function SaleOrderCreateScreen() {
       </KeyboardAvoidingView>
 
       <VoucherSubmitFooter
-        actionLabel={frozenPayload ? "Retry Sale Order" : "Create Sale Order"}
-        pendingLabel="Creating..."
+        actionLabel={submitActionLabel}
+        pendingLabel={isOffline ? "Saving offline..." : "Creating..."}
         summaryLabel="Final amount"
         summaryValue={voucherDraft.additionalChargeTotals.finalAmount.toFixed(2)}
-        isSubmitting={createSaleOrderMutation.isPending}
-        error={
-          createSaleOrderMutation.error
-            ? getCreateErrorMessage(createSaleOrderMutation.error)
-            : ""
-        }
+        isSubmitting={isOffline ? isOfflineSaving : createSaleOrderMutation.isPending}
+        error={submitError}
         disabled={isCreateDisabled}
         onPress={handleCreateSaleOrder}
       />

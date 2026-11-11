@@ -12,6 +12,7 @@ import { createOfflineVoucherSeries } from "./005_create_offline_voucher_series"
 import { createOfflineAdditionalCharge } from "./006_create_offline_additional_charge";
 import { createOfflineProductFilter } from "./007_create_offline_product_filter";
 import { createOfflineMasterDownloadStatus } from "./008_create_offline_master_download_status";
+import { createOfflineVouchers } from "./009_create_offline_vouchers";
 
 // This TypeScript type is a rule for migration objects in our source code.
 // Every migration needs a version, a readable name, and an up function.
@@ -36,5 +37,6 @@ export const migrations: Migration[] = [
   createOfflineAdditionalCharge,
   createOfflineProductFilter,
   createOfflineMasterDownloadStatus,
+  createOfflineVouchers,
 ];
 //createMigrationLedger is the first migration: version 1.It is added to the migrations array:

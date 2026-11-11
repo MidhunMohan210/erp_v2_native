@@ -34,9 +34,11 @@ import {
   saleOrderQueryKeys,
   useSaleOrderDetailQuery,
 } from "@/hooks/queries/saleOrderQueries";
+import { useOfflineSaleOrderDetailQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
 import { saleOrderService } from "@/services/saleOrder.service";
 import { useAppSelector } from "@/store/hooks";
+import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 import type { SaleOrderPrintFormat } from "@/types/saleOrderPrint";
 import {
   getBackendErrorMessage,
@@ -79,7 +81,7 @@ function getCancellationErrorMessage(error: unknown): string {
 }
 
 export default function SaleOrderDetailScreen() {
-  const params = useLocalSearchParams<{ id?: string }>();
+  const params = useLocalSearchParams<{ id?: string; local?: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
@@ -92,13 +94,21 @@ export default function SaleOrderDetailScreen() {
   const isCompanyLoading = useAppSelector(
     (state) => state.company.isLoading,
   );
+  const userId = useAppSelector((state) => state.auth.user?._id ?? "");
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
+  const appMode = useAppSelector((state) => state.appMode);
+  const masterMode = getSaleOrderMasterMode(appMode, userId, selectedCompany?._id ?? "", isOfflineSession);
+  const isOffline = masterMode === "offline" || params.local === "1";
   const saleOrderQuery = useSaleOrderDetailQuery(
     params.id ?? "",
     selectedCompany?._id ?? "",
-    Boolean(params.id && selectedCompany?._id),
+    masterMode === "online" && !isOffline && Boolean(params.id && selectedCompany?._id),
   );
   const saleOrderId = params.id ?? "";
   const companyId = selectedCompany?._id ?? "";
+  const offlineQuery = useOfflineSaleOrderDetailQuery(
+    userId, companyId, saleOrderId, isOffline && masterMode === "offline",
+  );
   const cancelSaleOrderMutation = useMutation({
     mutationFn: () =>
       saleOrderService.cancelSaleOrder(saleOrderId, {
@@ -168,7 +178,16 @@ export default function SaleOrderDetailScreen() {
     );
   }
 
-  if (saleOrderQuery.isLoading) {
+  if (masterMode === "unavailable" && !isOffline) {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Sale Order Details" />
+        <PageLoader message="Preparing voucher mode..." />
+      </View>
+    );
+  }
+
+  if (isOffline ? offlineQuery.isLoading : saleOrderQuery.isLoading) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Sale Order Details" />
@@ -177,20 +196,20 @@ export default function SaleOrderDetailScreen() {
     );
   }
 
-  if (saleOrderQuery.isError || !saleOrderQuery.data) {
+  if (isOffline ? offlineQuery.isError || !offlineQuery.data : saleOrderQuery.isError || !saleOrderQuery.data) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Sale Order" />
         <PageError
           title="Could not load sale order"
           description="The voucher may be unavailable or you may not have access."
-          onRetry={() => void saleOrderQuery.refetch()}
+          onRetry={() => void (isOffline ? offlineQuery.refetch() : saleOrderQuery.refetch())}
         />
       </View>
     );
   }
 
-  const saleOrder = saleOrderQuery.data;
+  const saleOrder = isOffline ? offlineQuery.data!.saleOrder : saleOrderQuery.data!;
   const totals = saleOrder.totals;
   const party = saleOrder.party_snapshot;
   const despatch = saleOrder.despatch_details;
@@ -265,14 +284,19 @@ export default function SaleOrderDetailScreen() {
         <VoucherDetailHero
           voucherType="Sale order"
           voucherNumber={saleOrder.voucher_number}
-          status={saleOrder.status}
-          statusTone={saleOrder.status === "cancelled" ? "cancelled" : saleOrder.status === "converted" ? "warning" : "active"}
+          status={isOffline ? "Pending Sync" : saleOrder.status}
+          statusTone={isOffline ? "warning" : saleOrder.status === "cancelled" ? "cancelled" : saleOrder.status === "converted" ? "warning" : "active"}
           amount={formatAmount(totals.final_amount)}
           date={formatDate(saleOrder.date)}
           customer={party.name || "No customer"}
         />
+        {isOffline ? (
+          <Text className="mb-4 text-center text-[12px] font-semibold text-amber-700">
+            {offlineQuery.data?.localReference} · View only until synchronization
+          </Text>
+        ) : null}
 
-        <View className="mb-4 flex-row gap-2">
+        {!isOffline ? <View className="mb-4 flex-row gap-2">
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Edit sale order"
@@ -338,10 +362,10 @@ export default function SaleOrderDetailScreen() {
               Print / Export
             </Text>
           </Pressable>
-        </View>
-        {editTallyState === "accepted" ? (
+        </View> : null}
+        {!isOffline && editTallyState === "accepted" ? (
           <TallyProtectionNotice />
-        ) : editTallyState === "unverified" && saleOrder.status === "open" ? (
+        ) : !isOffline && editTallyState === "unverified" && saleOrder.status === "open" ? (
           <Text className="-mt-2 mb-4 text-center text-[12px] leading-5 text-slate-500">
             {getTallyModificationMessage("unverified")}
           </Text>
@@ -378,10 +402,10 @@ export default function SaleOrderDetailScreen() {
               <Text className="mt-1 text-[12px] leading-5 text-slate-700">{party.shipping_address}</Text>
             </View>
           ) : null}
-          <VoucherDetailRow
+          {!isOffline ? <VoucherDetailRow
             label="Tally status"
             value={saleOrder.tally_ref?.tally_status ?? "Unavailable"}
-          />
+          /> : null}
         </VoucherDetailCard>
 
         <VoucherDetailCard
@@ -404,6 +428,11 @@ export default function SaleOrderDetailScreen() {
                     {saleOrder.tax_type === "igst" ? "IGST" : "GST"} (
                     {formatPercent(item.tax_rate)}%)
                   </Text>
+                  {isOffline && item.discount_amount > 0 ? (
+                    <Text className="text-[11px] leading-5 text-slate-600">
+                      Discount {formatAmount(item.discount_amount)}
+                    </Text>
+                  ) : null}
                   {item.cess_rate || item.addl_cess_rate ? (
                     <Text className="text-[11px] leading-5 text-slate-600">
                       {item.cess_rate
@@ -590,19 +619,19 @@ export default function SaleOrderDetailScreen() {
         </VoucherDetailCard>
       </ScrollView>
 
-      <VoucherCancellationSheet
+      {!isOffline ? <VoucherCancellationSheet
         sheetRef={cancellationSheetRef}
         voucherLabel="sale order"
         voucherNumber={saleOrder.voucher_number}
         onConfirm={() => void handleCancelSaleOrder()}
         isLoading={cancelSaleOrderMutation.isPending}
-      />
+      /> : null}
 
-      <PrintFormatSheet
+      {!isOffline ? <PrintFormatSheet
         visible={isPrintFormatSheetVisible}
         onClose={() => setIsPrintFormatSheetVisible(false)}
         onContinue={handleContinueToPrintPreview}
-      />
+      /> : null}
     </View>
   );
 }

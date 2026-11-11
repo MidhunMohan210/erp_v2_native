@@ -7,7 +7,9 @@ import { PageError } from "@/components/feedback/PageError";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { Field, PrimaryButton, SectionCard } from "@/components/vouchers/VoucherUi";
 import { useVoucherListQuery } from "@/hooks/queries/voucherQueries";
+import { useOfflineSaleOrderListQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { useAppSelector } from "@/store/hooks";
+import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 import type { VoucherType } from "@/types/voucher";
 import { getTodayDateString, getVoucherTypeLabel } from "@/utils/voucher";
 
@@ -17,6 +19,11 @@ export default function VoucherListScreen() {
   const insets = useSafeAreaInsets();
   const selectedCompany = useAppSelector((state) => state.company.selectedCompany);
   const isCompanyLoading = useAppSelector((state) => state.company.isLoading);
+  const userId = useAppSelector((state) => state.auth.user?._id ?? "");
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
+  const appMode = useAppSelector((state) => state.appMode);
+  const masterMode = getSaleOrderMasterMode(appMode, userId, selectedCompany?._id ?? "", isOfflineSession);
+  const isOffline = masterMode === "offline";
 
   // console.log(params.voucherType);
   
@@ -27,8 +34,23 @@ export default function VoucherListScreen() {
     selectedCompany?._id ?? "",
     voucherType,
     date,
-    Boolean(selectedCompany?._id),
+    masterMode === "online" && Boolean(selectedCompany?._id),
   );
+  const offlineQuery = useOfflineSaleOrderListQuery(
+    userId, selectedCompany?._id ?? "", date,
+    isOffline && voucherType === "saleOrder",
+  );
+  const vouchers = isOffline
+    ? voucherType === "saleOrder" ? offlineQuery.data?.pages.flatMap((page) => page.vouchers) ?? [] : []
+    : voucherQuery.data?.vouchers ?? [];
+  const listError = isOffline ? offlineQuery.isError : voucherQuery.isError;
+  const refreshList = () => {
+    if (isOffline) {
+      if (voucherType === "saleOrder") void offlineQuery.refetch();
+    } else {
+      void voucherQuery.refetch();
+    }
+  };
 
   return (
     <View className="flex-1 bg-white">
@@ -55,11 +77,15 @@ export default function VoucherListScreen() {
             </Text>
           </SectionCard>
         </View>
-      ) : voucherQuery.isError ? (
+      ) : masterMode === "unavailable" ? (
+        <View className="px-4 pt-4">
+          <Text className="text-[14px] text-slate-500">Preparing voucher mode...</Text>
+        </View>
+      ) : listError ? (
         <PageError
           title="Could not load vouchers"
-          description="Please check the connection and try again."
-          onRetry={() => void voucherQuery.refetch()}
+          description={isOffline ? "Could not read saved vouchers. Try again." : "Please check the connection and try again."}
+          onRetry={refreshList}
         />
       ) : (
         <ScrollView
@@ -68,7 +94,7 @@ export default function VoucherListScreen() {
         >
           <SectionCard
             title="Date Filter"
-            description="The backend list uses a day range. Enter a date in YYYY-MM-DD format."
+            description={isOffline ? "Show locally saved Sale Orders for this date." : "The backend list uses a day range. Enter a date in YYYY-MM-DD format."}
           >
             <Field
               label="Date"
@@ -79,17 +105,19 @@ export default function VoucherListScreen() {
             <PrimaryButton
               label="Refresh List"
               secondary
-              onPress={() => void voucherQuery.refetch()}
+              onPress={refreshList}
             />
           </SectionCard>
 
-          {(voucherQuery.data?.vouchers ?? []).length === 0 ? (
+          {vouchers.length === 0 ? (
             <SectionCard
               title="No vouchers found"
-              description={`No ${getVoucherTypeLabel(voucherType).toLowerCase()} entries were returned for ${date}.`}
+              description={isOffline && voucherType !== "saleOrder"
+                ? "Offline receipt listing is not available yet."
+                : `No ${getVoucherTypeLabel(voucherType).toLowerCase()} entries were found for ${date}.`}
             />
           ) : (
-            (voucherQuery.data?.vouchers ?? []).map((item) => (
+            vouchers.map((item) => (
               <Pressable
                 key={item._id}
                 accessibilityRole={voucherType === "saleOrder" ? "button" : undefined}
@@ -98,7 +126,7 @@ export default function VoucherListScreen() {
                     ? () =>
                         router.push({
                           pathname: "/sale-order-detail",
-                          params: { id: item._id },
+                          params: item.is_offline_local ? { id: item._id, local: "1" } : { id: item._id },
                         })
                     : undefined
                 }
@@ -116,10 +144,22 @@ export default function VoucherListScreen() {
                   <Text className="mt-1 text-[13px] text-slate-600">
                     Date: {item.date ? String(item.date).slice(0, 10) : "--"}
                   </Text>
+                  {item.local_reference ? (
+                    <Text className="mt-1 text-[12px] font-semibold text-amber-700">
+                      {item.local_reference}
+                    </Text>
+                  ) : null}
                 </SectionCard>
               </Pressable>
             ))
           )}
+          {isOffline && voucherType === "saleOrder" && offlineQuery.hasNextPage ? (
+            <PrimaryButton
+              label={offlineQuery.isFetchingNextPage ? "Loading..." : "Load More"}
+              secondary
+              onPress={() => void offlineQuery.fetchNextPage()}
+            />
+          ) : null}
         </ScrollView>
       )}
     </View>

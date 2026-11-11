@@ -36,6 +36,9 @@ export type VoucherListItem = {
   status?: string | null;
   // Daybook uses the backend's flat projection, unlike voucher detail APIs.
   tally_status?: "pending" | "accepted";
+  // Present only for a locally saved voucher awaiting synchronization.
+  local_reference?: string;
+  is_offline_local?: boolean;
 };
 
 export type VoucherListResponse = {

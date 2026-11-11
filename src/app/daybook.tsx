@@ -33,6 +33,7 @@ import {
 } from "@/components/daybook/DaybookFilterSheet";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { useDaybookQuery } from "@/hooks/queries/voucherQueries";
+import { useOfflineDaybookQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { usePendingSubmissionsQuery } from "@/hooks/queries/pendingSubmissionQueries";
 import { QUERY_KEYS } from "@/constants/queryKeys";
 import { pendingSubmissionRetryService } from "@/services/pendingSubmissions/pendingSubmissionRetry.service";
@@ -50,6 +51,7 @@ import { pendingSubmissionStorageService } from "@/services/pendingSubmissions/p
 import { partyQueryKeys } from "@/hooks/queries/partyQueries";
 import { partyService } from "@/services/party.service";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 import { clearReceiptDraft } from "@/store/receiptDraftSlice";
 import { resetSaleDraft } from "@/store/saleDraftSlice";
 import { resetVoucherDraft } from "@/store/voucherDraftSlice";
@@ -179,7 +181,7 @@ function getPendingStatusTextClass(status: PendingSubmission["status"]): string 
 }
 
 export default function DaybookScreen() {
-  const params = useLocalSearchParams<{ dateRange?: string }>();
+  const params = useLocalSearchParams<{ dateRange?: string; focusDate?: string }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const dispatch = useAppDispatch();
@@ -187,9 +189,13 @@ export default function DaybookScreen() {
     (state) => state.company.selectedCompany,
   );
   const userId = useAppSelector((state) => state.auth.user?._id ?? "");
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
+  const appMode = useAppSelector((state) => state.appMode);
+  const masterMode = getSaleOrderMasterMode(appMode, userId, selectedCompany?._id ?? "", isOfflineSession);
+  const isOffline = masterMode === "offline";
   const [filters, setFilters] = useState<DaybookFilters>(() => {
-    if (params.dateRange === "today") {
-      const today = getTodayDateString();
+    if (params.dateRange === "today" || /^\d{4}-\d{2}-\d{2}$/.test(params.focusDate ?? "")) {
+      const today = params.focusDate ?? getTodayDateString();
 
       return {
         from: today,
@@ -201,9 +207,10 @@ export default function DaybookScreen() {
     return getDefaultDaybookFilters();
   });
   const [filtersVisible, setFiltersVisible] = useState(false);
-  const [activeView, setActiveView] = useState<"transactions" | "pending">(
+  const [requestedView, setActiveView] = useState<"transactions" | "pending">(
     "transactions",
   );
+  const activeView = isOffline ? "transactions" : requestedView;
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [cleaningId, setCleaningId] = useState<string | null>(null);
@@ -213,25 +220,32 @@ export default function DaybookScreen() {
   const viewGuardRef = useRef(new Set<string>());
 
   useEffect(() => {
-    if (params.dateRange !== "today") return;
+    if (params.dateRange !== "today" && !/^\d{4}-\d{2}-\d{2}$/.test(params.focusDate ?? "")) return;
 
-    const today = getTodayDateString();
+    const today = params.focusDate ?? getTodayDateString();
     setFilters({
       from: today,
       to: today,
       voucherTypes: DAYBOOK_VOUCHER_TYPES,
     });
-  }, [params.dateRange]);
+  }, [params.dateRange, params.focusDate]);
 
-  const daybookQuery = useDaybookQuery(
+  const onlineDaybookQuery = useDaybookQuery(
     selectedCompany?._id ?? "",
     filters,
-    Boolean(selectedCompany?._id) && activeView === "transactions",
+    masterMode === "online" && Boolean(selectedCompany?._id) && activeView === "transactions",
   );
+  const offlineDaybookQuery = useOfflineDaybookQuery(
+    userId,
+    selectedCompany?._id ?? "",
+    filters,
+    isOffline && activeView === "transactions",
+  );
+  const daybookQuery = isOffline ? offlineDaybookQuery : onlineDaybookQuery;
   const pendingQuery = usePendingSubmissionsQuery(
     userId,
     selectedCompany?._id ?? "",
-    Boolean(selectedCompany?._id),
+    masterMode === "online" && Boolean(selectedCompany?._id),
   );
   const vouchers = useMemo(
     () =>
@@ -256,7 +270,7 @@ export default function DaybookScreen() {
     queries: pendingSalePartyIds.map((partyId) => ({
       queryKey: partyQueryKeys.detail(partyId),
       queryFn: () => partyService.getPartyById(partyId),
-      enabled: activeView === "pending",
+      enabled: masterMode === "online" && activeView === "pending",
       staleTime: 30_000,
     })),
   });
@@ -457,7 +471,7 @@ export default function DaybookScreen() {
     if (voucher.voucher_type === "saleOrder") {
       router.push({
         pathname: "/sale-order-detail",
-        params: { id: voucher._id },
+        params: voucher.is_offline_local ? { id: voucher._id, local: "1" } : { id: voucher._id },
       });
       return;
     }
@@ -493,6 +507,15 @@ export default function DaybookScreen() {
             Select a company to view its transactions.
           </Text>
         </View>
+      </View>
+    );
+  }
+
+  if (masterMode === "unavailable") {
+    return (
+      <View className="flex-1 items-center justify-center bg-white">
+        <ActivityIndicator color="#134074" />
+        <Text className="mt-3 text-[13px] text-slate-500">Preparing voucher mode...</Text>
       </View>
     );
   }
@@ -571,7 +594,7 @@ export default function DaybookScreen() {
               Transactions
             </AppText>
           </Pressable>
-          <Pressable
+          {!isOffline ? <Pressable
             accessibilityRole="button"
             onPress={() => setActiveView("pending")}
             className={`rounded-full px-4 py-2 ${activeView === "pending" ? "bg-[#134074]" : "bg-white"}`}
@@ -579,7 +602,7 @@ export default function DaybookScreen() {
             <AppText className={`text-[12px] font-bold ${activeView === "pending" ? "text-white" : "text-slate-600"}`}>
               Pending ({pendingSubmissions.length})
             </AppText>
-          </Pressable>
+          </Pressable> : null}
         </View>
       </View>
 
@@ -611,7 +634,7 @@ export default function DaybookScreen() {
           ) : activeView === "transactions" && daybookQuery.isError ? (
             <View className="flex-1 items-center justify-center rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-14">
               <Text className="text-[15px] font-extrabold text-slate-800">Could not load daybook</Text>
-              <Text className="mt-2 text-center text-[12px] leading-5 text-slate-500">Please check the connection and try again.</Text>
+              <Text className="mt-2 text-center text-[12px] leading-5 text-slate-500">{isOffline ? "Could not read saved transactions. Try again." : "Please check the connection and try again."}</Text>
               <Pressable accessibilityRole="button" onPress={() => void daybookQuery.refetch()} className="mt-5 rounded-2xl bg-[#134074] px-5 py-3"><Text className="text-[13px] font-bold text-white">Try Again</Text></Pressable>
             </View>
           ) : activeView === "pending" && pendingQuery.isError ? (
@@ -886,6 +909,11 @@ export default function DaybookScreen() {
                       {item.voucher_number || "Voucher number unavailable"}
                     </AppText>
                   </View>
+                  {item.is_offline_local ? (
+                    <AppText className="mt-1 text-[10px] font-bold text-amber-700">
+                      {item.local_reference} · Pending Sync
+                    </AppText>
+                  ) : null}
                 </View>
 
                 <View className="ml-3 items-end">
