@@ -910,9 +910,14 @@ export default function DaybookScreen() {
                     </AppText>
                   </View>
                   {item.is_offline_local ? (
-                    <AppText className="mt-1 text-[10px] font-bold text-amber-700">
-                      {item.local_reference} · Pending Sync
-                    </AppText>
+                    <View className="mt-1 flex-row items-center">
+                      <AppText className="text-[10px] font-bold text-slate-500">
+                        {item.local_reference}{" · "}
+                      </AppText>
+                      <AppText className="text-[10px] font-bold text-amber-700">
+                        Pending Sync
+                      </AppText>
+                    </View>
                   ) : null}
                 </View>
 

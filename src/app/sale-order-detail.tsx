@@ -291,9 +291,9 @@ export default function SaleOrderDetailScreen() {
           customer={party.name || "No customer"}
         />
         {isOffline ? (
-          <Text className="mb-4 text-center text-[12px] font-semibold text-amber-700">
-            {offlineQuery.data?.localReference} · View only until synchronization
-          </Text>
+          <View className="mb-4 rounded-[20px] border border-slate-100 bg-white px-4 py-2 shadow-sm">
+            <VoucherDetailRow label="Local ID" value={offlineQuery.data?.localReference ?? ""} />
+          </View>
         ) : null}
 
         {!isOffline ? <View className="mb-4 flex-row gap-2">

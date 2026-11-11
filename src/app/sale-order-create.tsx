@@ -693,7 +693,7 @@ export default function SaleOrderCreateScreen() {
       >
         <VoucherCreateHeader
           title="Sale Order"
-          description={isOffline ? "Choose the transaction date. Number assigned on sync." : "Choose the transaction date and voucher number."}
+          description={isOffline ? "Choose the transaction date. Number pending until sync." : "Choose the transaction date and voucher number."}
           transactionDate={voucherDraft.transactionDate}
           onTransactionDateChange={handleTransactionDateChange}
           isDateDisabled={!cmp_id || isDraftLocked}
@@ -712,7 +712,7 @@ export default function SaleOrderCreateScreen() {
           ) : (
             <VoucherSeriesSelector
               selectedSeries={voucherDraft.selectedSeries}
-              displayNumber={isOffline ? "Assigned on Sync" : undefined}
+              displayNumber={isOffline ? "Number Pending" : undefined}
               onPress={() => {
                 if (!isDraftLocked) setIsSeriesModalOpen(true);
               }}

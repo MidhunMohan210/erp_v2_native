@@ -108,7 +108,7 @@ test("date, user, company and page scopes select local Sale Orders only", async 
   assert.equal(second.hasMore, false);
   assert.notEqual(first.vouchers[0]._id, second.vouchers[0]._id);
   assert.equal(first.vouchers[0].status, "Pending Sync");
-  assert.equal(first.vouchers[0].voucher_number, "Assigned on Sync");
+  assert.equal(first.vouchers[0].voucher_number, "Number Pending");
   assert.match(first.vouchers[0].local_reference, /^Local /);
   assert.equal((await env.service.listOfflineSaleOrders("user-A", "company-A", "2026-11-10", "2026-11-11")).count, 3);
 });
@@ -125,6 +125,8 @@ test("detail maps saved payload and snapshot without a backend call", async () =
   assert.equal(result.saleOrder.additional_charges[0].final_value, 10);
   assert.equal(result.saleOrder.totals.final_amount, 352.2);
   assert.equal(result.saleOrder.despatch_details.vehicle_no, "TRUCK-1");
+  assert.equal(result.saleOrder.voucher_number, "Number Pending");
+  assert.equal(result.localReference, "Local LOCAL-1");
 });
 
 test("detail rejects another company, user, and revoked authorization", async () => {

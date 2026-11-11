@@ -78,7 +78,7 @@ test("freezes backend payload and display prices, taxes, discounts and totals", 
   assert.equal(attempt.requestId, "request-1");
   assert.equal(JSON.parse(attempt.payloadJson).items[0].rate, 120);
   const snapshot = JSON.parse(attempt.displaySnapshotJson);
-  assert.equal(snapshot.voucherNumber, "Assigned on Sync");
+  assert.equal(snapshot.voucherNumber, "Number Pending");
   assert.equal(snapshot.items[0].discountAmount, 10);
   assert.equal(snapshot.items[0].igstAmount, 15);
   assert.equal(snapshot.additionalChargeTotals.finalAmount, 490);

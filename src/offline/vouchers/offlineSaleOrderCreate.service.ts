@@ -52,7 +52,7 @@ export function prepareOfflineSaleOrderAttempt(
   // The snapshot is for a future offline list/detail screen. It retains the
   // exact prices, quantities, discounts, taxes, and totals the user reviewed.
   const displaySnapshot = {
-    voucherNumber: "Assigned on Sync",
+    voucherNumber: "Number Pending",
     voucherDate: draft.transactionDate,
     series: { id: series._id, name: series.seriesName },
     party: { id: party._id, name: party.partyName },
