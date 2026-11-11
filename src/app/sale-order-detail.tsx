@@ -467,20 +467,11 @@ export default function SaleOrderDetailScreen() {
             </Text>
           ) : (
             saleOrder.additional_charges.map((charge, index) => {
-              const taxRates = [
-                charge.igst ? `IGST (${formatPercent(charge.igst)}%)` : "",
-                charge.cgst ? `CGST (${formatPercent(charge.cgst)}%)` : "",
-                charge.sgst ? `SGST (${formatPercent(charge.sgst)}%)` : "",
-                charge.cess ? `Cess (${formatPercent(charge.cess)}%)` : "",
-                charge.addl_cess
-                  ? `Addl. Cess (${formatPercent(charge.addl_cess)}%)`
-                  : "",
-                charge.state_cess
-                  ? `State Cess (${formatPercent(charge.state_cess)}%)`
-                  : "",
-              ]
-                .filter(Boolean)
-                .join(" · ");
+              // Show one GST rate in the tile. The saved voucher and summary
+              // still retain the complete tax calculation.
+              const gstRate = saleOrder.tax_type === "igst"
+                ? Number(charge.igst ?? 0)
+                : Number(charge.cgst ?? 0) + Number(charge.sgst ?? 0);
 
               return (
                 <View
@@ -495,7 +486,7 @@ export default function SaleOrderDetailScreen() {
                     </Text>
                     <Text className="mt-1 text-[11px] capitalize text-slate-500">
                       {charge.action}
-                      {taxRates ? ` · ${taxRates}` : ""}
+                      {` · GST (${formatPercent(gstRate)}%)`}
                     </Text>
                   </View>
                   <Text className="text-[12px] font-extrabold text-[#134074]">

@@ -40,6 +40,7 @@ type ModeSheetState =
   | "offlineReady"
   | "offlineUnavailable"
   | "onlineReady"
+  | "onlineUnavailable"
   | "switching"
   | "error"
   | "missingContext";
@@ -179,7 +180,8 @@ export default function Header() {
       setModeSheetState("missingContext");
       return;
     }
-    const target = modeSheetState === "onlineReady" ? "online" : "offline";
+    const target = modeSheetState === "onlineReady" || modeSheetState === "onlineUnavailable"
+      ? "online" : "offline";
     const context = { userId: user._id, companyId: selectedCompany._id };
     setModeSheetState("switching");
     try {
@@ -190,7 +192,7 @@ export default function Header() {
         return;
       }
       if (result === "unavailable") {
-        setModeSheetState("offlineUnavailable");
+        setModeSheetState(target === "online" ? "onlineUnavailable" : "offlineUnavailable");
         return;
       }
       setModeSheetState("error");
@@ -210,6 +212,8 @@ export default function Header() {
       ? "Switch to Offline mode?"
       : modeSheetState === "offlineUnavailable"
         ? "Offline data is not ready"
+        : modeSheetState === "onlineUnavailable"
+          ? "Could not verify Online access"
         : modeSheetState === "onlineReady"
           ? "Switch to Online mode?"
           : modeSheetState === "switching"
@@ -221,6 +225,8 @@ export default function Header() {
     ? "Product and Customer masters will use this company's saved SQLite data. Other screens may still require APIs in this development phase."
     : modeSheetState === "offlineUnavailable"
       ? "Download and validate all six master categories for this company before switching."
+      : modeSheetState === "onlineUnavailable"
+        ? "The app could not confirm your login and company with the server. Check the backend connection and try again."
       : modeSheetState === "onlineReady"
         ? "Product and Customer masters will use the online APIs again. Saved offline data remains on this device."
         : modeSheetState === "switching"
@@ -414,11 +420,11 @@ export default function Header() {
         )}
       >
         <BottomSheetView className="items-center px-6 pb-8 pt-3">
-          <View className={`h-12 w-12 items-center justify-center rounded-2xl ${modeSheetState === "offlineUnavailable" || modeSheetState === "error" ? "bg-amber-50" : "bg-[#eef3f8]"}`}>
+          <View className={`h-12 w-12 items-center justify-center rounded-2xl ${modeSheetState === "offlineUnavailable" || modeSheetState === "onlineUnavailable" || modeSheetState === "error" ? "bg-amber-50" : "bg-[#eef3f8]"}`}>
             {modeSheetState === "checking" || modeSheetState === "switching" ? (
               <ActivityIndicator size="small" color="#134074" />
             ) : (
-              <Wifi color={modeSheetState === "offlineUnavailable" || modeSheetState === "error" ? "#d97706" : "#134074"} size={22} strokeWidth={2.3} />
+              <Wifi color={modeSheetState === "offlineUnavailable" || modeSheetState === "onlineUnavailable" || modeSheetState === "error" ? "#d97706" : "#134074"} size={22} strokeWidth={2.3} />
             )}
           </View>
           <Text className="mt-4 text-center text-[20px] font-extrabold text-slate-900">
@@ -455,6 +461,15 @@ export default function Header() {
                 className="min-h-12 flex-1 items-center justify-center rounded-2xl bg-[#134074]"
               >
                 <Text className="text-[14px] font-extrabold text-white">Offline Data</Text>
+              </Pressable>
+            ) : modeSheetState === "onlineUnavailable" ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Retry switch to Online mode"
+                onPress={() => void handleConfirmModeSwitch()}
+                className="min-h-12 flex-1 items-center justify-center rounded-2xl bg-[#134074]"
+              >
+                <Text className="text-[14px] font-extrabold text-white">Try Again</Text>
               </Pressable>
             ) : modeSheetState === "error" ? (
               <Pressable

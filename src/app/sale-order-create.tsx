@@ -584,7 +584,10 @@ export default function SaleOrderCreateScreen() {
           toast.success("Sales Order saved offline. Pending synchronization.");
           dispatch(resetVoucherDraft());
           isBackConfirmedRef.current = true;
-          router.replace({ pathname: "/daybook", params: { focusDate: attempt.voucherDate } });
+          router.replace({
+            pathname: "/sale-order-detail",
+            params: { id: attempt.localId, local: "1" },
+          });
         } catch (error) {
           if (isVoucherContextActive(context)) {
             const message = getCreateErrorMessage(error);
