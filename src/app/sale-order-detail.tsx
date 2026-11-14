@@ -232,6 +232,17 @@ export default function SaleOrderDetailScreen() {
     saleOrder.status === "open",
   );
   const handleEditSaleOrder = async () => {
+    if (isOffline) {
+      const latest = await offlineQuery.refetch();
+      if (latest.error || !latest.data?.canEdit) {
+        toast.error(latest.error instanceof Error
+          ? latest.error.message
+          : "This Sale Order has entered synchronization and cannot be edited offline.");
+        return;
+      }
+      router.push({ pathname: "/sale-order-edit", params: { id: saleOrderId, local: "1" } });
+      return;
+    }
     const latest = await saleOrderQuery.refetch();
     const state = getTallyModificationState(
       latest.data?.tally_ref,
@@ -296,14 +307,16 @@ export default function SaleOrderDetailScreen() {
           </View>
         ) : null}
 
-        {!isOffline ? <View className="mb-4 flex-row gap-2">
+        <View className="mb-4 flex-row gap-2">
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Edit sale order"
-            disabled={editTallyState !== "allowed"}
+            disabled={isOffline
+              ? !offlineQuery.data?.canEdit || offlineQuery.isFetching
+              : editTallyState !== "allowed"}
             onPress={() => void handleEditSaleOrder()}
             className={`flex-1 items-center justify-center rounded-2xl border px-2 py-3 ${
-              editTallyState === "allowed"
+              (isOffline ? offlineQuery.data?.canEdit && !offlineQuery.isFetching : editTallyState === "allowed")
                 ? "border-[#134074] bg-[#134074]"
                 : "border-[#134074] bg-[#134074] opacity-45"
             }`}
@@ -327,10 +340,10 @@ export default function SaleOrderDetailScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Cancel sale order"
-            disabled={cancelTallyState !== "allowed"}
-            onPress={() => cancellationSheetRef.current?.present()}
+            disabled={isOffline || cancelTallyState !== "allowed"}
+            onPress={isOffline ? undefined : () => cancellationSheetRef.current?.present()}
             className={`flex-1 items-center justify-center rounded-2xl border px-2 py-3 ${
-              cancelTallyState === "allowed"
+              !isOffline && cancelTallyState === "allowed"
                 ? "border-rose-200 bg-rose-50"
                 : "border-rose-200 bg-rose-50 opacity-45"
             }`}
@@ -354,15 +367,16 @@ export default function SaleOrderDetailScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Print sale order"
-            onPress={() => setIsPrintFormatSheetVisible(true)}
-            className="flex-1 items-center justify-center rounded-2xl border border-blue-100 bg-white px-2 py-3"
+            disabled={isOffline}
+            onPress={isOffline ? undefined : () => setIsPrintFormatSheetVisible(true)}
+            className={`flex-1 items-center justify-center rounded-2xl border border-blue-100 bg-white px-2 py-3 ${isOffline ? "opacity-45" : ""}`}
           >
             <Printer color="#134074" size={17} strokeWidth={2.2} />
             <Text className="mt-1 text-center text-[11px] font-extrabold text-[#134074]">
               Print / Export
             </Text>
           </Pressable>
-        </View> : null}
+        </View>
         {!isOffline && editTallyState === "accepted" ? (
           <TallyProtectionNotice />
         ) : !isOffline && editTallyState === "unverified" && saleOrder.status === "open" ? (

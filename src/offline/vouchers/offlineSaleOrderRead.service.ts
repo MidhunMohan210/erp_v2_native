@@ -1,5 +1,7 @@
 import { withOfflineDatabase } from "@/offline/database/database";
 import { assertOfflineVoucherAccess } from "@/offline/vouchers/offlineVoucherRepository";
+import { canEditUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineSaleOrderEligibility";
+import type { OfflineCreateJobState } from "@/offline/vouchers/offlineSaleOrderEligibility";
 import type { CreateSaleOrderPayload } from "@/services/saleOrder.service";
 import type { SaleOrderDetail, SaleOrderItem } from "@/types/saleOrder";
 import type { VoucherListItem, VoucherListResponse } from "@/types/voucher";
@@ -16,6 +18,8 @@ type OfflineDetailRow = OfflineListRow & {
   request_id: string;
   payload_json: string;
   sync_status: string;
+  server_id: string | null;
+  server_voucher_number: string | null;
 };
 
 type DisplaySnapshot = {
@@ -28,6 +32,7 @@ export type OfflineSaleOrderDetail = {
   saleOrder: SaleOrderDetail;
   localReference: string;
   syncStatus: string;
+  canEdit: boolean;
 };
 
 export function getOfflineLocalReference(localId: string): string {
@@ -110,12 +115,17 @@ export async function getOfflineSaleOrderDetail(
     await assertOfflineVoucherAccess(userId, companyId);
     const row = await database.getFirstAsync<OfflineDetailRow>(
       `SELECT local_id, company_id, request_id, voucher_date, amount,
-        payload_json, display_snapshot_json, sync_status
+        payload_json, display_snapshot_json, sync_status, server_id, server_voucher_number
        FROM offline_vouchers
        WHERE local_id = ? AND user_id = ? AND company_id = ? AND voucher_type = 'sale_order'`,
       localId, userId, companyId,
     );
     if (!row) throw new Error("This offline Sale Order is unavailable for this company.");
+    const jobs = await database.getAllAsync<OfflineCreateJobState>(
+      "SELECT id, voucher_type, operation, status, attempt_count FROM sync_outbox WHERE voucher_local_id = ?",
+      localId,
+    );
+    const canEdit = canEditUnattemptedOfflineSaleOrder(row, jobs);
     let payload: CreateSaleOrderPayload;
     try {
       payload = JSON.parse(row.payload_json) as CreateSaleOrderPayload;
@@ -242,6 +252,6 @@ export async function getOfflineSaleOrderDetail(
         final_amount: payload.finalAmount,
       },
     };
-    return { saleOrder, localReference: getOfflineLocalReference(row.local_id), syncStatus: row.sync_status };
+    return { saleOrder, localReference: getOfflineLocalReference(row.local_id), syncStatus: row.sync_status, canEdit };
   });
 }

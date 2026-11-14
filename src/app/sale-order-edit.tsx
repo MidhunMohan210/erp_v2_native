@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { toast } from "sonner-native";
@@ -25,11 +25,13 @@ import {
   useSaleOrderDetailQuery,
 } from "@/hooks/queries/saleOrderQueries";
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
+import { getOfflineSaleOrderForEdit, saveOfflineSaleOrderEdit } from "@/offline/vouchers/offlineSaleOrderEdit.service";
 import {
   buildCreateSaleOrderPayload,
   saleOrderService,
 } from "@/services/saleOrder.service";
 import type { CreateSaleOrderPayload } from "@/services/saleOrder.service";
+import { store } from "@/store";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
   loadSaleOrderForEdit,
@@ -50,6 +52,7 @@ import type {
   SaleOrderItem,
 } from "@/types/saleOrder";
 import { resolveSaleTaxType } from "@/utils/voucher";
+import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 import {
   getBackendErrorMessage,
   getTallyModificationMessage,
@@ -72,7 +75,7 @@ type UpdateSaleOrderInput = {
 };
 
 export default function SaleOrderEditScreen() {
-  const params = useLocalSearchParams<{ id?: string }>();
+  const params = useLocalSearchParams<{ id?: string; local?: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
   const dispatch = useAppDispatch();
@@ -83,8 +86,17 @@ export default function SaleOrderEditScreen() {
     (state) => state.company.isLoading,
   );
   const voucherDraft = useAppSelector((state) => state.voucherDraft);
+  const userId = useAppSelector((state) => state.auth.user?._id ?? "");
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
+  const appMode = useAppSelector((state) => state.appMode);
   const companyId = selectedCompany?._id ?? "";
   const saleOrderId = params.id ?? "";
+  const masterMode = getSaleOrderMasterMode(appMode, userId, companyId, isOfflineSession);
+  const isOffline = params.local === "1" || masterMode === "offline";
+  const onlineEnabled = !isOffline && masterMode === "online";
+  const [isOfflineSaving, setIsOfflineSaving] = useState(false);
+  const [offlineSaveError, setOfflineSaveError] = useState("");
+  const isOfflineSavingRef = useRef(false);
   const [isDespatchModalOpen, setIsDespatchModalOpen] = useState(false);
   const [isPartyModalOpen, setIsPartyModalOpen] = useState(false);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
@@ -94,14 +106,20 @@ export default function SaleOrderEditScreen() {
   const saleOrderQuery = useSaleOrderDetailQuery(
     saleOrderId,
     companyId,
-    Boolean(saleOrderId && companyId),
+    onlineEnabled && Boolean(saleOrderId && companyId),
   );
-  const saleOrder = saleOrderQuery.data;
+  const offlineEditQuery = useQuery({
+    queryKey: ["offline-vouchers", "sale-order-edit", userId, companyId, saleOrderId],
+    queryFn: () => getOfflineSaleOrderForEdit(userId, companyId, saleOrderId),
+    enabled: isOffline && masterMode === "offline" && Boolean(userId && companyId && saleOrderId),
+    refetchOnMount: "always",
+  });
+  const saleOrder = isOffline ? offlineEditQuery.data?.saleOrder : saleOrderQuery.data;
 
   useEffect(() => {
-    if (!saleOrder || !companyId || saleOrderQuery.isFetching) return;
+    if (!saleOrder || !companyId || (!isOffline && saleOrderQuery.isFetching)) return;
 
-    if (
+    if (!isOffline &&
       getTallyModificationState(saleOrder.tally_ref, saleOrder.status === "open") !==
       "allowed"
     ) {
@@ -109,8 +127,11 @@ export default function SaleOrderEditScreen() {
       return;
     }
 
-    dispatch(loadSaleOrderForEdit({ companyId, saleOrder }));
-  }, [companyId, dispatch, saleOrder, saleOrderQuery.isFetching]);
+    dispatch(loadSaleOrderForEdit({
+      companyId, saleOrder,
+      requestId: isOffline ? offlineEditQuery.data?.requestId : undefined,
+    }));
+  }, [companyId, dispatch, isOffline, offlineEditQuery.data?.requestId, saleOrder, saleOrderQuery.isFetching]);
 
   useEffect(() => {
     // The edit draft is temporary and must not leak into another voucher flow.
@@ -232,6 +253,36 @@ export default function SaleOrderEditScreen() {
     const selectedSeries = voucherDraft.selectedSeries;
     const selectedParty = voucherDraft.selectedParty;
 
+    if (isOffline) {
+      if (isOfflineSavingRef.current || !offlineEditQuery.data || masterMode !== "offline") return;
+      isOfflineSavingRef.current = true;
+      setIsOfflineSaving(true);
+      setOfflineSaveError("");
+      void (async () => {
+        try {
+          await saveOfflineSaleOrderEdit(
+            userId, companyId, voucherDraft, offlineEditQuery.data,
+          );
+          const current = store.getState();
+          if (current.auth.user?._id !== userId ||
+              current.company.selectedCompany?._id !== companyId ||
+              current.appMode.mode !== "offline") return;
+          await queryClient.invalidateQueries({ queryKey: ["offline-vouchers"] });
+          toast.success("Sales Order updated offline.");
+          dispatch(resetVoucherDraft());
+          router.replace({ pathname: "/sale-order-detail", params: { id: saleOrderId, local: "1" } });
+        } catch (error) {
+          const message = getUpdateErrorMessage(error);
+          setOfflineSaveError(message);
+          toast.error(message);
+        } finally {
+          isOfflineSavingRef.current = false;
+          setIsOfflineSaving(false);
+        }
+      })();
+      return;
+    }
+
     void saleOrderQuery.refetch().then((latest) => {
       const state = getTallyModificationState(
         latest.data?.tally_ref,
@@ -291,7 +342,27 @@ export default function SaleOrderEditScreen() {
     );
   }
 
-  if (saleOrderQuery.isLoading) {
+  if (masterMode === "unavailable") {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Edit Sale Order" />
+        <PageLoader message="Preparing voucher mode..." />
+      </View>
+    );
+  }
+
+  if (isOffline && masterMode !== "offline") {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Edit Sale Order" />
+        <PageError title="Offline edit is unavailable"
+          description="Return to Offline mode to edit this local Sale Order."
+          onRetry={() => router.back()} />
+      </View>
+    );
+  }
+
+  if (isOffline ? offlineEditQuery.isLoading : saleOrderQuery.isLoading) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Edit Sale Order" />
@@ -300,7 +371,7 @@ export default function SaleOrderEditScreen() {
     );
   }
 
-  if (saleOrderQuery.isFetching) {
+  if (!isOffline && saleOrderQuery.isFetching) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Edit Sale Order" />
@@ -309,20 +380,22 @@ export default function SaleOrderEditScreen() {
     );
   }
 
-  if (saleOrderQuery.isError || !saleOrder) {
+  if ((isOffline ? offlineEditQuery.isError : saleOrderQuery.isError) || !saleOrder) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Edit Sale Order" />
         <PageError
           title="Could not load sale order"
-          description="The voucher may be unavailable or you may not have access."
-          onRetry={() => void saleOrderQuery.refetch()}
+          description={isOffline && offlineEditQuery.error instanceof Error
+            ? offlineEditQuery.error.message
+            : "The voucher may be unavailable or you may not have access."}
+          onRetry={() => void (isOffline ? offlineEditQuery.refetch() : saleOrderQuery.refetch())}
         />
       </View>
     );
   }
 
-  if (
+  if (!isOffline &&
     getTallyModificationState(saleOrder.tally_ref, saleOrder.status === "open") !==
     "allowed"
   ) {
@@ -420,6 +493,8 @@ export default function SaleOrderEditScreen() {
           <AdditionalChargesSection
             useSaleOrderCalculation
             companyId={companyId}
+            offlineUserId={isOffline ? userId : undefined}
+            onlineEnabled={onlineEnabled}
             hasItems={voucherDraft.items.length > 0}
             taxType={voucherDraft.taxType}
             selectedCharges={voucherDraft.additionalCharges}
@@ -439,17 +514,19 @@ export default function SaleOrderEditScreen() {
       </ScrollView>
 
       <VoucherSubmitFooter
-        actionLabel="Update sale order"
-        pendingLabel="Updating..."
+        actionLabel={isOffline ? "Save Offline" : "Update sale order"}
+        pendingLabel={isOffline ? "Saving offline..." : "Updating..."}
         summaryLabel="Final amount"
         summaryValue={voucherDraft.additionalChargeTotals.finalAmount.toFixed(2)}
-        isSubmitting={updateSaleOrderMutation.isPending}
+        isSubmitting={isOffline ? isOfflineSaving : updateSaleOrderMutation.isPending}
         error={
-          updateSaleOrderMutation.error
-            ? getUpdateErrorMessage(updateSaleOrderMutation.error)
-            : ""
+          isOffline
+            ? offlineSaveError
+            : updateSaleOrderMutation.error
+              ? getUpdateErrorMessage(updateSaleOrderMutation.error)
+              : ""
         }
-        disabled={isUpdateDisabled}
+        disabled={isUpdateDisabled || isOfflineSaving}
         onPress={handleUpdateSaleOrder}
       />
 
@@ -466,6 +543,8 @@ export default function SaleOrderEditScreen() {
       <VoucherPartyModal
         visible={isPartyModalOpen}
         companyId={companyId}
+        offlineUserId={isOffline ? userId : undefined}
+        onlineEnabled={onlineEnabled}
         selectedParty={voucherDraft.selectedParty}
         onClose={() => setIsPartyModalOpen(false)}
         onConfirm={handleConfirmParty}
@@ -474,6 +553,8 @@ export default function SaleOrderEditScreen() {
       <ProductSelectionModal
         visible={isProductModalOpen}
         companyId={companyId}
+        offlineUserId={isOffline ? userId : undefined}
+        onlineEnabled={onlineEnabled}
         partyId={voucherDraft.selectedParty?._id ?? ""}
         taxType={voucherDraft.taxType}
         selectedPriceLevel={voucherDraft.selectedPriceLevel}

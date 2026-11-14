@@ -62,6 +62,7 @@ type SetVoucherPartyPayload = {
 type LoadSaleOrderForEditPayload = {
   companyId: string;
   saleOrder: SaleOrderDetail;
+  requestId?: string;
 };
 
 type SetVoucherSubmissionPayload = {
@@ -250,7 +251,7 @@ const voucherDraftSlice = createSlice({
 
       state.voucherType = "saleOrder";
       state.companyId = companyId;
-      state.requestId = null;
+      state.requestId = action.payload.requestId ?? null;
       state.submittedPayload = null;
       state.submissionRecoveryState = null;
       state.editingVoucherId = saleOrder._id;

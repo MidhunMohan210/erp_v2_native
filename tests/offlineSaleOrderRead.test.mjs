@@ -27,8 +27,12 @@ function createEnvironment() {
   const db = new DatabaseSync(":memory:");
   let allowed = true;
   const migration = load("../src/offline/database/migrations/009_create_offline_vouchers.ts", {});
-  const ready = migration.createOfflineVouchers.up({ execAsync: async (sql) => db.exec(sql) });
+  const attemptMigration = load("../src/offline/database/migrations/010_track_outbox_attempts.ts", {});
+  const ready = migration.createOfflineVouchers.up({ execAsync: async (sql) => db.exec(sql) })
+    .then(() => attemptMigration.trackOutboxAttempts.up({ execAsync: async (sql) => db.exec(sql) }));
+  const eligibility = load("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
   const service = load("../src/offline/vouchers/offlineSaleOrderRead.service.ts", {
+    "@/offline/vouchers/offlineSaleOrderEligibility": eligibility,
     "@/offline/database/database": { withOfflineDatabase: async (userId, work) => {
       assert.equal(userId, "user-A");
       return work({
@@ -137,4 +141,69 @@ test("detail rejects another company, user, and revoked authorization", async ()
   await assert.rejects(env.service.getOfflineSaleOrderDetail("user-A", "company-B", "local-1"), /authorization/);
   env.setAllowed(false);
   await assert.rejects(env.service.listOfflineSaleOrders("user-A", "company-A", "2026-11-11", "2026-11-11"), /authorization/);
+});
+
+test("offline Detail Edit eligibility follows the actual Create job", async () => {
+  const env = createEnvironment(); await env.ready;
+  insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
+  const read = () => env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
+  assert.equal((await read()).canEdit, false); // No Create job.
+  env.db.prepare(`INSERT INTO sync_outbox
+    (id, voucher_local_id, voucher_type, created_at, updated_at)
+    VALUES ('job-1', 'local-1', 'sale_order', 'now', 'now')`).run();
+  assert.equal((await read()).canEdit, true);
+  env.db.exec("UPDATE sync_outbox SET attempt_count = 1");
+  assert.equal((await read()).canEdit, false); // Pending after an attempt is still ineligible.
+  env.db.exec("UPDATE sync_outbox SET attempt_count = 0, status = 'syncing'");
+  assert.equal((await read()).canEdit, false);
+  env.db.exec("UPDATE sync_outbox SET status = 'failed'");
+  assert.equal((await read()).canEdit, false);
+  env.db.exec("UPDATE sync_outbox SET status = 'synced'");
+  assert.equal((await read()).canEdit, false);
+  env.db.exec("UPDATE sync_outbox SET status = 'pending'");
+  env.db.exec("UPDATE offline_vouchers SET sync_status = 'synced', server_id = 'server-1'");
+  assert.equal((await read()).canEdit, false);
+});
+
+test("a fresh local Detail read shows updated payload and snapshot values", async () => {
+  const env = createEnvironment(); await env.ready;
+  insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
+  const before = await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
+  const saved = env.db.prepare("SELECT payload_json FROM offline_vouchers WHERE local_id = 'local-1'").get();
+  const nextPayload = JSON.parse(saved.payload_json);
+  nextPayload.items[0].rate = 80;
+  nextPayload.items[0].basePrice = 240;
+  nextPayload.items[0].totalAmount = 280;
+  nextPayload.finalAmount = 290;
+  env.db.prepare(`UPDATE offline_vouchers SET payload_json = ?, display_snapshot_json = ?,
+    voucher_date = '2026-11-12', amount = 290 WHERE local_id = 'local-1'`).run(
+    JSON.stringify(nextPayload), JSON.stringify({ party: { name: "Updated Customer" }, series: { name: "SO" } }),
+  );
+  const after = await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
+  assert.equal(before.saleOrder.items[0].rate, 100);
+  assert.equal(after.saleOrder.items[0].rate, 80);
+  assert.equal(after.saleOrder.totals.final_amount, 290);
+  assert.equal(after.saleOrder.party_snapshot.name, "Updated Customer");
+  assert.equal(after.saleOrder.date, "2026-11-12");
+});
+
+test("Detail action wiring keeps Offline buttons disabled and Online actions intact", () => {
+  const source = readFileSync(new URL("../src/app/sale-order-detail.tsx", import.meta.url), "utf8");
+  assert.match(source, /disabled=\{isOffline\s*\? !offlineQuery\.data\?\.canEdit \|\| offlineQuery\.isFetching/);
+  assert.match(source, /const latest = await offlineQuery\.refetch\(\)/);
+  assert.match(source, /params: \{ id: saleOrderId, local: "1" \}/);
+  assert.match(source, /disabled=\{isOffline \|\| cancelTallyState !== "allowed"\}/);
+  assert.match(source, /onPress=\{isOffline \? undefined : \(\) => cancellationSheetRef\.current\?\.present\(\)\}/);
+  assert.match(source, /accessibilityLabel="Print sale order"[\s\S]*?disabled=\{isOffline\}/);
+  assert.match(source, /onPress=\{isOffline \? undefined : \(\) => setIsPrintFormatSheetVisible\(true\)\}/);
+  assert.match(source, /const latest = await saleOrderQuery\.refetch\(\)/);
+  assert.match(source, /saleOrderService\.cancelSaleOrder/);
+});
+
+test("successful Offline Edit refreshes the local Detail query before return", () => {
+  const editSource = readFileSync(new URL("../src/app/sale-order-edit.tsx", import.meta.url), "utf8");
+  const querySource = readFileSync(new URL("../src/hooks/queries/offlineSaleOrderQueries.ts", import.meta.url), "utf8");
+  assert.match(editSource, /invalidateQueries\(\{ queryKey: \["offline-vouchers"\] \}\)/);
+  assert.match(editSource, /router\.replace\(\{ pathname: "\/sale-order-detail", params: \{ id: saleOrderId, local: "1" \} \}\)/);
+  assert.match(querySource, /refetchOnMount: "always"/);
 });

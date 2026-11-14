@@ -1,6 +1,7 @@
 import { withOfflineDatabase } from "@/offline/database/database";
 import { readOfflineAuthorization } from "@/services/offlineAuthorization.service";
 import { store } from "@/store";
+import { canEditUnattemptedOfflineSaleOrder } from "./offlineSaleOrderEligibility";
 
 export type OfflineVoucherType = "sale_order" | "sale" | "receipt";
 
@@ -14,6 +15,20 @@ export type QueueOfflineVoucherInput = {
   voucherDate: string;
   amount: number;
   // Pass the frozen Create request as JSON. Rebuilding it here could change a retry.
+  payloadJson: string;
+  displaySnapshotJson: string;
+};
+
+export type UpdateOfflineSaleOrderInput = {
+  localId: string;
+  outboxId: string;
+  userId: string;
+  companyId: string;
+  voucherType: "sale_order";
+  requestId: string;
+  expectedUpdatedAt: string;
+  voucherDate: string;
+  amount: number;
   payloadJson: string;
   displaySnapshotJson: string;
 };
@@ -130,5 +145,70 @@ export async function queueOfflineVoucherCreate(input: QueueOfflineVoucherInput)
         input.outboxId, input.localId, input.voucherType, now, now,
       );
     });
+  });
+}
+
+/** Replace an unsent Create body while retaining its voucher and outbox identities. */
+export async function updateUnattemptedOfflineSaleOrder(
+  input: UpdateOfflineSaleOrderInput,
+): Promise<string> {
+  validateInput(input);
+  if (input.voucherType !== "sale_order") {
+    throw new Error("Only offline Sale Orders can use this edit operation.");
+  }
+  if (!input.expectedUpdatedAt.trim()) {
+    throw new Error("The Sale Order edit needs its original update timestamp.");
+  }
+  return withOfflineDatabase(input.userId, async (database) => {
+    await assertOfflineVoucherAccess(input.userId, input.companyId);
+    let savedUpdatedAt = "";
+    // The managed connection serializes local work. The transaction protects
+    // the voucher and outbox together; expectedUpdatedAt rejects stale editors.
+    await database.withTransactionAsync(async () => {
+      const voucher = await database.getFirstAsync<{
+        updated_at: string; sync_status: string; server_id: string | null;
+        server_voucher_number: string | null;
+      }>(
+        `SELECT updated_at, sync_status, server_id, server_voucher_number FROM offline_vouchers
+         WHERE local_id = ? AND user_id = ? AND company_id = ?
+           AND voucher_type = 'sale_order' AND request_id = ?`,
+        input.localId, input.userId, input.companyId, input.requestId,
+      );
+      if (!voucher) throw new Error("This offline Sale Order is unavailable for this user and company.");
+      if (voucher.updated_at !== input.expectedUpdatedAt) {
+        throw new Error("This Sale Order changed since editing began. Reload it before saving.");
+      }
+      const jobs = await database.getAllAsync<{
+        id: string; voucher_type: string; operation: string; status: string; attempt_count: number;
+      }>(
+        "SELECT id, voucher_type, operation, status, attempt_count FROM sync_outbox WHERE voucher_local_id = ?",
+        input.localId,
+      );
+      if (!canEditUnattemptedOfflineSaleOrder(voucher, jobs) || jobs[0].id !== input.outboxId) {
+        throw new Error("This Sale Order Create job is no longer eligible for offline editing.");
+      }
+      // Advance even when two edits happen within one millisecond.
+      const updatedAt = new Date(Math.max(Date.now(), Date.parse(voucher.updated_at) + 1)).toISOString();
+      const voucherResult = await database.runAsync(
+        `UPDATE offline_vouchers SET payload_json = ?, display_snapshot_json = ?,
+           voucher_date = ?, amount = ?, updated_at = ?
+         WHERE local_id = ? AND user_id = ? AND company_id = ?
+           AND voucher_type = 'sale_order' AND request_id = ? AND updated_at = ?
+           AND sync_status = 'pending' AND server_id IS NULL`,
+        input.payloadJson, input.displaySnapshotJson, input.voucherDate, input.amount,
+        updatedAt, input.localId, input.userId, input.companyId,
+        input.requestId, input.expectedUpdatedAt,
+      );
+      if (voucherResult.changes !== 1) throw new Error("The Sale Order changed during this edit.");
+      const jobResult = await database.runAsync(
+        `UPDATE sync_outbox SET updated_at = ?
+         WHERE id = ? AND voucher_local_id = ? AND voucher_type = 'sale_order'
+           AND operation = 'create' AND status = 'pending' AND attempt_count = 0`,
+        updatedAt, input.outboxId, input.localId,
+      );
+      if (jobResult.changes !== 1) throw new Error("The Create job changed during this edit.");
+      savedUpdatedAt = updatedAt;
+    });
+    return savedUpdatedAt;
   });
 }

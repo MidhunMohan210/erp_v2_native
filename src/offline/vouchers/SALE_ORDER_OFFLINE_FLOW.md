@@ -38,6 +38,34 @@ The managed, unlocked SQLCipher connection inserts the voucher and create outbox
 
 No synchronization, editing, cancellation, or extra voucher storage table is added in Batch 3. The SQLite table supports other voucher types, but only Sale Orders have an offline creation and detail flow in this phase.
 
+## Offline Edit, Batch 1: SQLite foundation
+
+This batch adds `updateUnattemptedOfflineSaleOrder` in the shared voucher repository. It does not open an edit screen, alter Redux, fetch masters, construct an edited payload, or change Online Edit. A later phase can pass the backend-compatible Create JSON and display snapshot produced from its reviewed draft. The repository checks the same active user, company, Offline mode, expiry, and stored authorization as Offline Create and Read.
+
+The existing voucher and its single `create` outbox job are updated on the managed SQLCipher connection in one transaction. The voucher's local ID, request ID, type, creator, company, original creation time, and outbox ID remain fixed. Date, amount, payload JSON, display snapshot JSON, and both update times change together. The caller supplies the original `updated_at`; a stale or duplicate save is rejected, and SQLite rolls back if either update fails. No new voucher or job is inserted.
+
+Migration 10 adds `sync_outbox.attempt_count`, initially zero. An edit requires exactly one pending Create job with `attempt_count = 0`, plus a pending voucher with no server identity. Status alone is insufficient because a future sync worker may return a failed attempt to pending. **Any future sync implementation must increment this counter and commit it before its first network attempt**; this batch does not implement that worker. A missing job, attempted job, changed status, stale timestamp, or authorization failure leaves the stored Create body unchanged. The backend remains responsible for assigning the final voucher number during future synchronization.
+
+Web edit references: `frontend/src/pages/sales/SaleOrderEditPage.jsx`, `frontend/src/store/slices/transactionSlice.js`, `frontend/src/api/services/saleOrder.service.js`, and `backend/services/saleOrder.service.js`. Offline Edit intentionally keeps a mutable unsent Create body, whereas web Online Edit sends an Update request for an already created server order.
+
+## Offline Edit, Batch 2: existing edit form
+
+The existing `sale-order-edit.tsx` screen chooses an Offline read for a local voucher and disables its Online detail query. `getOfflineSaleOrderForEdit` uses the saved Create payload through the existing Offline detail mapper, verifies the one pending, never-attempted Create job, and reads each item's current Product Master from company-scoped SQLite. It attaches `priceLevels` only to the temporary edit data. An unavailable Product or pricing array becomes `[]`; opening Edit keeps the saved item rate. The existing Redux `loadSaleOrderForEdit` reducer fills the form and retains the original request ID only for Offline Edit. The same item, party, despatch, additional-charge, summary, and submit components are used. Their Offline selectors use SQLite and do not enable Online APIs.
+
+Price Level changes use the existing product-selection confirmation and `repriceSaleOrderItemForPriceLevel` calculation. The selected SQLite Product Master rate is applied to every staged item; a missing matching rate or unavailable pricing becomes zero only after confirmation. The existing Sale Order financial utilities recalculate item, tax, charge, and voucher totals. The temporary Product `priceLevels` arrays never enter the backend Create body.
+
+Offline Save checks the same required date, series, party, and nonempty items as Online Edit. It reuses `prepareOfflineSaleOrderAttempt` and `buildCreateSaleOrderPayload` with the original local ID, outbox ID, and request ID. Synthetic local detail-row IDs are removed from item payloads and charge master IDs are restored before building the Create body. `saveOfflineSaleOrderEdit` passes that body, display snapshot, and original `updated_at` to the Batch 1 atomic repository update. No stock check, backend request, connectivity check, new outbox job, or final voucher number is involved. The repository rechecks authorization, eligibility, and the optimistic timestamp at save time.
+
+On a read or eligibility failure, the screen shows an error with Retry. A save failure shows the error and retains the edited form for retry; an attempted sync or stale timestamp cannot overwrite the voucher. A successful save invalidates local voucher queries, shows `Sales Order updated offline.`, and opens the existing detail route with `local_id` and `local=1`, so Detail reads the updated SQLite values. Offline Detail's Edit action remains hidden until Batch 3. Online Edit continues to use its existing detail query and PUT mutation.
+
+## Offline Edit, Batch 3: Detail actions
+
+The existing three-button Detail action row is now visible for Online and Offline Sale Orders. Offline Edit is enabled only when its guarded SQLite detail read finds exactly one pending `create` outbox job with `attempt_count = 0` and a pending voucher without a server ID or number. Detail re-reads that local voucher and job when Edit is pressed, then opens the existing Edit screen with `local_id` and `local=1`. The Edit loader and atomic save still repeat their eligibility checks, so a job that changes between display, navigation, and save cannot be edited. A missing, attempted, syncing, failed, or synced job keeps Edit dimmed and disabled.
+
+Web Detail references: `frontend/src/pages/sales/SaleOrderDetailPage.jsx`, `frontend/src/pages/transactions/TransactionDetailPage.jsx`, and `frontend/src/components/transactions/details/SaleOrderDetailView.jsx`. The mobile Offline mode intentionally keeps Cancel and Print visible but disabled until those operations have their own approved phases.
+
+Offline Cancel and Print / Export remain visible in the same positions but are dimmed, disabled, and have no press action. No offline cancellation, printing, synchronization, backend call, or connectivity check was added. Online Edit, Cancel, Print / Export, and Tally protection retain their prior behavior. After Offline Save, the edit screen invalidates local voucher queries and replaces its route with local Detail; the Detail query refetches on mount and displays the updated SQLite payload and snapshot.
+
 ## Intentional differences from the web flow
 
 The web screen sends its frozen payload immediately and keeps uncertain online submissions in its existing pending-submission system. Offline Save stores a frozen payload and pending create job in the existing encrypted per-user SQLite database. It displays `Number Pending` instead of the web number preview, and deliberately does not gate a Sale Order on available stock. Current Online transaction behavior is unchanged.
