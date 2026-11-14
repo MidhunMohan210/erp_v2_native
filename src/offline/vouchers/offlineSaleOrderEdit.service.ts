@@ -31,7 +31,7 @@ export type OfflineSaleOrderEditData = {
   expectedUpdatedAt: string;
 };
 
-/** Load current local pricing for repricing without replacing saved item rates. */
+/** Load sale order with all its price levels. */
 export async function getOfflineSaleOrderForEdit(
   userId: string,
   companyId: string,
@@ -76,7 +76,10 @@ export async function getOfflineSaleOrderForEdit(
   });
 }
 
-/** Reuse the Create mapper; its payload excludes temporary Product pricing arrays. */
+/** Checks that it belongs to the same saved order and has the original requestId.
+Removes temporary item row IDs used by the Edit screen and restores the correct additional-charge IDs.
+Rebuilds the backend-compatible Create payload and display snapshot using the edited values.
+Packages those values with the original localId, outboxId, and expectedUpdatedAt. */
 export function prepareOfflineSaleOrderEditUpdate(
   userId: string,
   companyId: string,
@@ -109,6 +112,6 @@ export async function saveOfflineSaleOrderEdit(
   draft: VoucherDraftState,
   edit: OfflineSaleOrderEditData,
 ): Promise<string> {
-  const input = prepareOfflineSaleOrderEditUpdate(userId, companyId, draft, edit);
-  return updateUnattemptedOfflineSaleOrder(input);
+  const input = prepareOfflineSaleOrderEditUpdate(userId, companyId, draft, edit); // prepares the data that will be written
+  return updateUnattemptedOfflineSaleOrder(input);  /// edit function
 }

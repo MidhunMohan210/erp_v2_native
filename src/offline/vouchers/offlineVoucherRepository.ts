@@ -87,7 +87,12 @@ function assertActiveContext(userId: string, companyId: string): void {
   }
 }
 
-/** Apply the same active user, company, and authorization checks to reads and writes. */
+
+//checks:
+// The signed-in user and selected company match the supplied IDs.
+// The app is in Offline mode for that same user and company, and offline authorization has not expired.
+// The stored offline authorization belongs to that company.
+// The active user, company, mode, and expiry again after reading the stored authorization, in case they changed while the read was in progress.
 export async function assertOfflineVoucherAccess(userId: string, companyId: string): Promise<void> {
   assertActiveContext(userId, companyId);
   const { user, token } = store.getState().auth;
