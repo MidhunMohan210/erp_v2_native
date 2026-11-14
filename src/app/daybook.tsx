@@ -879,7 +879,7 @@ export default function DaybookScreen() {
                     >
                       {item.party_name || "No party name"}
                     </AppText>
-                    {isCancelled || isConverted ? (
+                    {(isCancelled && !item.is_offline_local) || isConverted ? (
                       <View
                         className={`ml-2 rounded-full px-2 py-0.5 ${
                           isCancelled ? "bg-rose-50" : "bg-violet-50"
