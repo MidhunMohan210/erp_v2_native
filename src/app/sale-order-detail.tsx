@@ -36,6 +36,8 @@ import {
 } from "@/hooks/queries/saleOrderQueries";
 import { useOfflineSaleOrderDetailQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
+import { cancelUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineVoucherRepository";
+import type { CancelOfflineSaleOrderInput } from "@/offline/vouchers/offlineVoucherRepository";
 import { saleOrderService } from "@/services/saleOrder.service";
 import { useAppSelector } from "@/store/hooks";
 import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
@@ -86,6 +88,7 @@ export default function SaleOrderDetailScreen() {
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const cancellationSheetRef = useRef<BottomSheetModal>(null);
+  const offlineCancelInProgress = useRef(false);
   const [isPrintFormatSheetVisible, setIsPrintFormatSheetVisible] =
     useState(false);
   const selectedCompany = useAppSelector(
@@ -150,6 +153,24 @@ export default function SaleOrderDetailScreen() {
         cancellationSheetRef.current?.dismiss();
       }
       toast.error(getBackendErrorMessage(error, getCancellationErrorMessage(error)));
+    },
+  });
+  const cancelOfflineSaleOrderMutation = useMutation({
+    mutationFn: (input: CancelOfflineSaleOrderInput) =>
+      cancelUnattemptedOfflineSaleOrder(input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["offline-vouchers"],
+        predicate: (query) => query.queryKey[2] === userId && query.queryKey[3] === companyId,
+      });
+      cancellationSheetRef.current?.dismiss();
+      toast.success("Sale order cancelled");
+    },
+    onError: async (error) => {
+      toast.error(getCancellationErrorMessage(error));
+      // A failed claim may mean another local operation changed eligibility.
+      const latest = await offlineQuery.refetch();
+      if (!latest.data?.canCancel) cancellationSheetRef.current?.dismiss();
     },
   });
 
@@ -255,6 +276,34 @@ export default function SaleOrderDetailScreen() {
     router.push({ pathname: "/sale-order-edit", params: { id: saleOrder._id } });
   };
   const handleCancelSaleOrder = async () => {
+    if (isOffline) {
+      if (offlineCancelInProgress.current) return;
+      offlineCancelInProgress.current = true;
+      try {
+        const latest = await offlineQuery.refetch();
+        if (latest.error || !latest.data?.canCancel || !latest.data.outboxId) {
+          toast.error(latest.error instanceof Error
+            ? latest.error.message
+            : "This Sale Order is no longer eligible for offline cancellation.");
+          cancellationSheetRef.current?.dismiss();
+          return;
+        }
+        await cancelOfflineSaleOrderMutation.mutateAsync({
+          localId: saleOrderId,
+          outboxId: latest.data.outboxId,
+          userId,
+          companyId,
+          voucherType: "sale_order",
+          requestId: latest.data.requestId,
+          expectedUpdatedAt: latest.data.updatedAt,
+        });
+      } catch {
+        // The mutation's error handler shows the failure and refreshes eligibility.
+      } finally {
+        offlineCancelInProgress.current = false;
+      }
+      return;
+    }
     if (cancelSaleOrderMutation.isPending) return;
     const latest = await saleOrderQuery.refetch();
     const state = getTallyModificationState(
@@ -295,8 +344,8 @@ export default function SaleOrderDetailScreen() {
         <VoucherDetailHero
           voucherType="Sale order"
           voucherNumber={saleOrder.voucher_number}
-          status={isOffline ? "Pending Sync" : saleOrder.status}
-          statusTone={isOffline ? "warning" : saleOrder.status === "cancelled" ? "cancelled" : saleOrder.status === "converted" ? "warning" : "active"}
+          status={isOffline && saleOrder.status !== "cancelled" ? "Pending Sync" : saleOrder.status}
+          statusTone={saleOrder.status === "cancelled" ? "cancelled" : isOffline || saleOrder.status === "converted" ? "warning" : "active"}
           amount={formatAmount(totals.final_amount)}
           date={formatDate(saleOrder.date)}
           customer={party.name || "No customer"}
@@ -340,10 +389,14 @@ export default function SaleOrderDetailScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Cancel sale order"
-            disabled={isOffline || cancelTallyState !== "allowed"}
-            onPress={isOffline ? undefined : () => cancellationSheetRef.current?.present()}
+            disabled={isOffline
+              ? !offlineQuery.data?.canCancel || offlineQuery.isFetching || cancelOfflineSaleOrderMutation.isPending
+              : cancelTallyState !== "allowed"}
+            onPress={() => cancellationSheetRef.current?.present()}
             className={`flex-1 items-center justify-center rounded-2xl border px-2 py-3 ${
-              !isOffline && cancelTallyState === "allowed"
+              (isOffline
+                ? offlineQuery.data?.canCancel && !offlineQuery.isFetching && !cancelOfflineSaleOrderMutation.isPending
+                : cancelTallyState === "allowed")
                 ? "border-rose-200 bg-rose-50"
                 : "border-rose-200 bg-rose-50 opacity-45"
             }`}
@@ -624,13 +677,13 @@ export default function SaleOrderDetailScreen() {
         </VoucherDetailCard>
       </ScrollView>
 
-      {!isOffline ? <VoucherCancellationSheet
+      <VoucherCancellationSheet
         sheetRef={cancellationSheetRef}
         voucherLabel="sale order"
         voucherNumber={saleOrder.voucher_number}
         onConfirm={() => void handleCancelSaleOrder()}
-        isLoading={cancelSaleOrderMutation.isPending}
-      /> : null}
+        isLoading={isOffline ? cancelOfflineSaleOrderMutation.isPending : cancelSaleOrderMutation.isPending}
+      />
 
       {!isOffline ? <PrintFormatSheet
         visible={isPrintFormatSheetVisible}

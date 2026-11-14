@@ -139,7 +139,7 @@ export default function VoucherListScreen() {
                     Amount: {Number(item.amount || 0).toFixed(2)}
                   </Text>
                   <Text className="mt-1 text-[13px] text-slate-600">
-                    Status: {item.status || "N/A"}
+                    Status: {item.is_offline_local && item.status === "cancelled" ? "Cancelled" : item.status || "N/A"}
                   </Text>
                   <Text className="mt-1 text-[13px] text-slate-600">
                     Date: {item.date ? String(item.date).slice(0, 10) : "--"}

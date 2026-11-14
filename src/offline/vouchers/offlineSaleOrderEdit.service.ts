@@ -11,6 +11,7 @@ import type { SaleOrderDetail } from "@/types/saleOrder";
 type EditRow = {
   request_id: string;
   updated_at: string;
+  voucher_status: string;
   sync_status: string;
   server_id: string | null;
   server_voucher_number: string | null;
@@ -41,7 +42,7 @@ export async function getOfflineSaleOrderForEdit(
   return withOfflineDatabase(userId, async (database) => {
     await assertOfflineVoucherAccess(userId, companyId);
     const row = await database.getFirstAsync<EditRow>(
-      `SELECT request_id, updated_at, sync_status, server_id, server_voucher_number
+      `SELECT request_id, updated_at, voucher_status, sync_status, server_id, server_voucher_number
        FROM offline_vouchers WHERE local_id = ? AND user_id = ? AND company_id = ?
          AND voucher_type = 'sale_order'`,
       localId, userId, companyId,

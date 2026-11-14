@@ -11,12 +11,14 @@ type OfflineListRow = {
   voucher_date: string;
   amount: number;
   display_snapshot_json: string;
+  voucher_status: string;
 };
 
 type OfflineDetailRow = OfflineListRow & {
   company_id: string;
   request_id: string;
   payload_json: string;
+  updated_at: string;
   sync_status: string;
   server_id: string | null;
   server_voucher_number: string | null;
@@ -33,6 +35,10 @@ export type OfflineSaleOrderDetail = {
   localReference: string;
   syncStatus: string;
   canEdit: boolean;
+  canCancel: boolean;
+  requestId: string;
+  outboxId: string | null;
+  updatedAt: string;
 };
 
 export function getOfflineLocalReference(localId: string): string {
@@ -62,7 +68,7 @@ function mapListRow(row: OfflineListRow): VoucherListItem {
     is_offline_local: true,
     party_name: snapshot.party?.name ?? "Customer",
     amount: row.amount,
-    status: "Pending Sync",
+    status: row.voucher_status === "cancelled" ? "cancelled" : "Pending Sync",
   };
 }
 
@@ -90,7 +96,7 @@ export async function listOfflineSaleOrders(
     );
     const count = Number(countRow?.count ?? 0);
     const rows = await database.getAllAsync<OfflineListRow>(
-      `SELECT local_id, voucher_date, amount, display_snapshot_json
+      `SELECT local_id, voucher_date, amount, display_snapshot_json, voucher_status
        FROM offline_vouchers WHERE ${filter}
        ORDER BY voucher_date DESC, created_at DESC, local_id DESC
        LIMIT ? OFFSET ?`,
@@ -115,7 +121,8 @@ export async function getOfflineSaleOrderDetail(
     await assertOfflineVoucherAccess(userId, companyId);
     const row = await database.getFirstAsync<OfflineDetailRow>(
       `SELECT local_id, company_id, request_id, voucher_date, amount,
-        payload_json, display_snapshot_json, sync_status, server_id, server_voucher_number
+        payload_json, display_snapshot_json, voucher_status, updated_at,
+        sync_status, server_id, server_voucher_number
        FROM offline_vouchers
        WHERE local_id = ? AND user_id = ? AND company_id = ? AND voucher_type = 'sale_order'`,
       localId, userId, companyId,
@@ -150,7 +157,7 @@ export async function getOfflineSaleOrderDetail(
       voucher_type: "saleOrder",
       voucher_number: "Number Pending",
       date: row.voucher_date,
-      status: "open",
+      status: row.voucher_status === "cancelled" ? "cancelled" : "open",
       tax_type: payload.tax_type,
       party_snapshot: {
         name: snapshot.party?.name ?? party.partyName ?? "Customer",
@@ -252,6 +259,11 @@ export async function getOfflineSaleOrderDetail(
         final_amount: payload.finalAmount,
       },
     };
-    return { saleOrder, localReference: getOfflineLocalReference(row.local_id), syncStatus: row.sync_status, canEdit };
+    return {
+      saleOrder, localReference: getOfflineLocalReference(row.local_id),
+      syncStatus: row.sync_status, canEdit, canCancel: canEdit,
+      requestId: row.request_id, outboxId: canEdit ? jobs[0].id : null,
+      updatedAt: row.updated_at,
+    };
   });
 }

@@ -29,7 +29,7 @@ function setup() {
     ["product-1", { priceLevels: [{ priceLevel: "retail", priceRate: 70 }, { priceLevel: "wholesale", priceRate: 55 }] }],
   ]);
   const row = { request_id: "request-1", updated_at: "2026-11-11T00:00:00.000Z",
-    sync_status: "pending", server_id: null, server_voucher_number: null };
+    voucher_status: "active", sync_status: "pending", server_id: null, server_voucher_number: null };
   const jobs = [{ id: "job-1", voucher_type: "sale_order", operation: "create", status: "pending", attempt_count: 0 }];
   const detail = { saleOrder: { _id: "local-1", items: [
     { _id: "local-1-0", item_id: "product-1", rate: 100, priceLevels: [] },

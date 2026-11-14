@@ -48,11 +48,13 @@ function createEnvironment(databasePath) {
 
   const migration = loadTypeScript("../src/offline/database/migrations/009_create_offline_vouchers.ts", {});
   const attemptMigration = loadTypeScript("../src/offline/database/migrations/010_track_outbox_attempts.ts", {});
+  const cancellationMigration = loadTypeScript("../src/offline/database/migrations/011_add_voucher_cancellation.ts", {});
   const eligibility = loadTypeScript("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
   async function migrate(userId) {
     open(userId);
     await migration.createOfflineVouchers.up({ execAsync: async (sql) => database.exec(sql) });
     await attemptMigration.trackOutboxAttempts.up({ execAsync: async (sql) => database.exec(sql) });
+    await cancellationMigration.addVoucherCancellation.up({ execAsync: async (sql) => database.exec(sql) });
   }
 
   const repository = loadTypeScript("../src/offline/vouchers/offlineVoucherRepository.ts", {
@@ -126,6 +128,16 @@ function editInput(db, overrides = {}) {
   });
 }
 
+function cancelInput(db, overrides = {}) {
+  return {
+    localId: voucher().localId, outboxId: voucher().outboxId,
+    userId: "user-A", companyId: "company-A", voucherType: "sale_order",
+    requestId: "request-1",
+    expectedUpdatedAt: db.prepare("SELECT updated_at FROM offline_vouchers").get().updated_at,
+    ...overrides,
+  };
+}
+
 test("migration and atomic insert preserve payload and defaults", async () => {
   const env = createEnvironment();
   await env.migrate("user-A");
@@ -142,6 +154,34 @@ test("migration and atomic insert preserve payload and defaults", async () => {
   assert.equal(job.operation, "create");
   assert.equal(job.status, "pending");
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
+});
+
+test("cancellation migration preserves existing voucher and outbox rows", async () => {
+  const db = new DatabaseSync(":memory:");
+  const create = loadTypeScript("../src/offline/database/migrations/009_create_offline_vouchers.ts", {});
+  const attempts = loadTypeScript("../src/offline/database/migrations/010_track_outbox_attempts.ts", {});
+  const cancel = loadTypeScript("../src/offline/database/migrations/011_add_voucher_cancellation.ts", {});
+  const connection = { execAsync: async (sql) => db.exec(sql) };
+  await create.createOfflineVouchers.up(connection);
+  await attempts.trackOutboxAttempts.up(connection);
+  db.exec("PRAGMA foreign_keys = ON");
+  db.prepare(`INSERT INTO offline_vouchers
+    (local_id, user_id, company_id, voucher_type, request_id, voucher_date, amount,
+     payload_json, display_snapshot_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    "local-1", "user-A", "company-A", "sale_order", "request-1", "2026-11-11", 123,
+    '{"request_id":"request-1"}', '{"party":"Acme"}', "created", "updated",
+  );
+  db.prepare("INSERT INTO sync_outbox (id, voucher_local_id, voucher_type, created_at, updated_at, attempt_count) VALUES (?, ?, ?, ?, ?, ?)")
+    .run("job-1", "local-1", "sale_order", "created", "updated", 2);
+  await cancel.addVoucherCancellation.up(connection);
+  assert.equal(db.prepare("SELECT voucher_status FROM offline_vouchers").get().voucher_status, "active");
+  assert.deepEqual({ ...db.prepare("SELECT id, voucher_local_id, status, attempt_count, created_at FROM sync_outbox").get() },
+    { id: "job-1", voucher_local_id: "local-1", status: "pending", attempt_count: 2, created_at: "created" });
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+  assert.throws(() => db.exec("UPDATE offline_vouchers SET voucher_status = 'unknown'"), /CHECK/);
+  assert.throws(() => db.exec("UPDATE sync_outbox SET status = 'unknown'"), /CHECK/);
+  db.close();
 });
 
 test("outbox failure rolls back the voucher", async () => {
@@ -332,4 +372,103 @@ test("edit enforces authorization, company, user, type, and payload identity", a
   await assert.rejects(env.repository.updateUnattemptedOfflineSaleOrder({ ...input, voucherType: "receipt" }), /Only offline Sale Orders/);
   await assert.rejects(env.repository.updateUnattemptedOfflineSaleOrder({ ...input, requestId: "other" }), /request_id/);
   assert.equal(db.prepare("SELECT payload_json FROM offline_vouchers").get().payload_json, voucher().payloadJson);
+});
+
+test("cancel keeps the original voucher and Create job in local history", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(voucher());
+  const db = env.open("user-A");
+  const before = db.prepare("SELECT * FROM offline_vouchers").get();
+  const oldJob = db.prepare("SELECT * FROM sync_outbox").get();
+  const cancelledAt = await env.repository.cancelUnattemptedOfflineSaleOrder(cancelInput(db));
+  const after = db.prepare("SELECT * FROM offline_vouchers").get();
+  const job = db.prepare("SELECT * FROM sync_outbox").get();
+  assert.deepEqual({ ...after, voucher_status: before.voucher_status, updated_at: before.updated_at }, { ...before });
+  assert.deepEqual({ ...job, status: oldJob.status, updated_at: oldJob.updated_at }, { ...oldJob });
+  assert.equal(after.voucher_status, "cancelled");
+  assert.equal(job.status, "cancelled");
+  assert.equal(after.updated_at, cancelledAt);
+  assert.equal(job.updated_at, cancelledAt);
+  assert.notEqual(cancelledAt, before.updated_at);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_outbox WHERE status = 'pending'").get().count, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, 1);
+  await assert.rejects(env.repository.updateUnattemptedOfflineSaleOrder(editInput(db)), /no longer eligible/);
+});
+
+test("cancel rolls back the voucher if the outbox update fails", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(voucher());
+  const db = env.open("user-A");
+  const before = db.prepare("SELECT * FROM offline_vouchers").get();
+  const job = db.prepare("SELECT * FROM sync_outbox").get();
+  env.setFailOutboxUpdate(true);
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder(cancelInput(db)), /outbox update failed/);
+  assert.deepEqual(db.prepare("SELECT * FROM offline_vouchers").get(), before);
+  assert.deepEqual(db.prepare("SELECT * FROM sync_outbox").get(), job);
+});
+
+test("duplicate and concurrent cancels allow only one transition", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(voucher());
+  const db = env.open("user-A");
+  const input = cancelInput(db);
+  const results = await Promise.allSettled([
+    env.repository.cancelUnattemptedOfflineSaleOrder(input),
+    env.repository.cancelUnattemptedOfflineSaleOrder(input),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder(input), /changed since it was loaded/);
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder(cancelInput(db)), /no longer eligible/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, 1);
+});
+
+test("cancel rejects a stale detail version after an offline edit", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(voucher());
+  const db = env.open("user-A");
+  const oldCancel = cancelInput(db);
+  await env.repository.updateUnattemptedOfflineSaleOrder(editInput(db));
+  const before = db.prepare("SELECT * FROM offline_vouchers").get();
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder(oldCancel), /changed since it was loaded/);
+  assert.deepEqual(db.prepare("SELECT * FROM offline_vouchers").get(), before);
+  assert.equal(db.prepare("SELECT status FROM sync_outbox").get().status, "pending");
+});
+
+test("attempted and synced orders cannot be cancelled", async () => {
+  for (const mutation of [
+    "UPDATE sync_outbox SET attempt_count = 1",
+    "UPDATE sync_outbox SET status = 'syncing'",
+    "UPDATE sync_outbox SET status = 'synced'",
+    "UPDATE offline_vouchers SET sync_status = 'synced'",
+    "UPDATE offline_vouchers SET server_id = 'server-1'",
+    "DELETE FROM sync_outbox",
+  ]) {
+    const env = createEnvironment(); await env.migrate("user-A");
+    await env.repository.queueOfflineVoucherCreate(voucher());
+    const db = env.open("user-A");
+    db.exec(mutation);
+    const before = db.prepare("SELECT * FROM offline_vouchers").get();
+    await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder(cancelInput(db)), /no longer eligible/);
+    assert.deepEqual(db.prepare("SELECT * FROM offline_vouchers").get(), before);
+  }
+});
+
+test("cancel enforces user, company, Offline mode, authorization, and voucher type", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(voucher());
+  const db = env.open("user-A");
+  const input = cancelInput(db);
+  env.setAuthorized(false);
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder(input), /authorization is unavailable/);
+  env.setAuthorized(true);
+  env.state.appMode.mode = "online";
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder(input), /not authorized/);
+  env.state.appMode.mode = "offline";
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder({ ...input, companyId: "company-B" }), /not authorized/);
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder({ ...input, userId: "user-B" }), /No offline database/);
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder({ ...input, voucherType: "receipt" }), /Only offline Sale Orders/);
+  await assert.rejects(env.repository.cancelUnattemptedOfflineSaleOrder({ ...input, requestId: "other" }), /unavailable/);
+  assert.equal(db.prepare("SELECT voucher_status FROM offline_vouchers").get().voucher_status, "active");
 });

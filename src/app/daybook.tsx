@@ -914,8 +914,8 @@ export default function DaybookScreen() {
                       <AppText className="text-[10px] font-bold text-slate-500">
                         {item.local_reference}{" · "}
                       </AppText>
-                      <AppText className="text-[10px] font-bold text-amber-700">
-                        Pending Sync
+                      <AppText className={`text-[10px] font-bold ${isCancelled ? "text-rose-700" : "text-amber-700"}`}>
+                        {isCancelled ? "Cancelled" : "Pending Sync"}
                       </AppText>
                     </View>
                   ) : null}

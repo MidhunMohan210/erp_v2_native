@@ -28,8 +28,10 @@ function createEnvironment() {
   let allowed = true;
   const migration = load("../src/offline/database/migrations/009_create_offline_vouchers.ts", {});
   const attemptMigration = load("../src/offline/database/migrations/010_track_outbox_attempts.ts", {});
+  const cancellationMigration = load("../src/offline/database/migrations/011_add_voucher_cancellation.ts", {});
   const ready = migration.createOfflineVouchers.up({ execAsync: async (sql) => db.exec(sql) })
-    .then(() => attemptMigration.trackOutboxAttempts.up({ execAsync: async (sql) => db.exec(sql) }));
+    .then(() => attemptMigration.trackOutboxAttempts.up({ execAsync: async (sql) => db.exec(sql) }))
+    .then(() => cancellationMigration.addVoucherCancellation.up({ execAsync: async (sql) => db.exec(sql) }));
   const eligibility = load("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
   const service = load("../src/offline/vouchers/offlineSaleOrderRead.service.ts", {
     "@/offline/vouchers/offlineSaleOrderEligibility": eligibility,
@@ -148,12 +150,17 @@ test("offline Detail Edit eligibility follows the actual Create job", async () =
   insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
   const read = () => env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
   assert.equal((await read()).canEdit, false); // No Create job.
+  assert.equal((await read()).canCancel, false);
   env.db.prepare(`INSERT INTO sync_outbox
     (id, voucher_local_id, voucher_type, created_at, updated_at)
     VALUES ('job-1', 'local-1', 'sale_order', 'now', 'now')`).run();
   assert.equal((await read()).canEdit, true);
+  assert.equal((await read()).canCancel, true);
+  assert.equal((await read()).outboxId, "job-1");
+  assert.equal((await read()).updatedAt, "now");
   env.db.exec("UPDATE sync_outbox SET attempt_count = 1");
   assert.equal((await read()).canEdit, false); // Pending after an attempt is still ineligible.
+  assert.equal((await read()).canCancel, false);
   env.db.exec("UPDATE sync_outbox SET attempt_count = 0, status = 'syncing'");
   assert.equal((await read()).canEdit, false);
   env.db.exec("UPDATE sync_outbox SET status = 'failed'");
@@ -163,6 +170,21 @@ test("offline Detail Edit eligibility follows the actual Create job", async () =
   env.db.exec("UPDATE sync_outbox SET status = 'pending'");
   env.db.exec("UPDATE offline_vouchers SET sync_status = 'synced', server_id = 'server-1'");
   assert.equal((await read()).canEdit, false);
+  assert.equal((await read()).canCancel, false);
+});
+
+test("cancelled Sale Orders remain in list history and show Cancelled in detail", async () => {
+  const env = createEnvironment(); await env.ready;
+  insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
+  env.db.exec("UPDATE offline_vouchers SET voucher_status = 'cancelled' WHERE local_id = 'local-1'");
+  const list = await env.service.listOfflineSaleOrders("user-A", "company-A", "2026-11-11", "2026-11-11");
+  assert.equal(list.count, 1);
+  assert.equal(list.vouchers[0].status, "cancelled");
+  const detail = await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
+  assert.equal(detail.saleOrder.status, "cancelled");
+  assert.equal(detail.canEdit, false);
+  assert.equal(detail.canCancel, false);
+  assert.equal(detail.outboxId, null);
 });
 
 test("a fresh local Detail read shows updated payload and snapshot values", async () => {
@@ -187,17 +209,44 @@ test("a fresh local Detail read shows updated payload and snapshot values", asyn
   assert.equal(after.saleOrder.date, "2026-11-12");
 });
 
-test("Detail action wiring keeps Offline buttons disabled and Online actions intact", () => {
+test("Detail action wiring confirms eligible Offline cancellation and keeps Online and Print paths", () => {
   const source = readFileSync(new URL("../src/app/sale-order-detail.tsx", import.meta.url), "utf8");
+  const sheet = readFileSync(new URL("../src/components/vouchers/VoucherCancellationSheet.tsx", import.meta.url), "utf8");
   assert.match(source, /disabled=\{isOffline\s*\? !offlineQuery\.data\?\.canEdit \|\| offlineQuery\.isFetching/);
   assert.match(source, /const latest = await offlineQuery\.refetch\(\)/);
   assert.match(source, /params: \{ id: saleOrderId, local: "1" \}/);
-  assert.match(source, /disabled=\{isOffline \|\| cancelTallyState !== "allowed"\}/);
-  assert.match(source, /onPress=\{isOffline \? undefined : \(\) => cancellationSheetRef\.current\?\.present\(\)\}/);
+  assert.match(source, /!offlineQuery\.data\?\.canCancel \|\| offlineQuery\.isFetching/);
+  assert.match(source, /onPress=\{\(\) => cancellationSheetRef\.current\?\.present\(\)\}/);
+  assert.match(source, /onConfirm=\{\(\) => void handleCancelSaleOrder\(\)\}/);
+  assert.match(source, /const latest = await offlineQuery\.refetch\(\)/);
+  assert.match(source, /expectedUpdatedAt: latest\.data\.updatedAt/);
+  assert.match(source, /cancelUnattemptedOfflineSaleOrder\(input\)/);
+  assert.match(source, /queryKey: \["offline-vouchers"\]/);
+  assert.match(source, /query\.queryKey\[2\] === userId && query\.queryKey\[3\] === companyId/);
+  assert.match(source, /toast\.success\("Sale order cancelled"\)/);
+  assert.match(source, /toast\.error\(getCancellationErrorMessage\(error\)\)/);
+  assert.match(source, /if \(!latest\.data\?\.canCancel\) cancellationSheetRef\.current\?\.dismiss\(\)/);
+  assert.match(source, /offlineCancelInProgress\.current/);
+  assert.match(sheet, /accessibilityLabel=\{`Keep \$\{voucherLabel\}`\}/);
+  assert.match(sheet, /onPress=\{handleDismiss\}/);
+  assert.match(sheet, /const handleDismiss = \(\) => \{\s*sheetRef\.current\?\.dismiss\(\);\s*\}/);
   assert.match(source, /accessibilityLabel="Print sale order"[\s\S]*?disabled=\{isOffline\}/);
   assert.match(source, /onPress=\{isOffline \? undefined : \(\) => setIsPrintFormatSheetVisible\(true\)\}/);
   assert.match(source, /const latest = await saleOrderQuery\.refetch\(\)/);
   assert.match(source, /saleOrderService\.cancelSaleOrder/);
+  assert.match(source, /if \(isOffline\) \{[\s\S]*?return;\s*\}\s*if \(cancelSaleOrderMutation\.isPending\)/);
+});
+
+test("local history surfaces use Cancelled status without enabling Offline Print", () => {
+  const detail = readFileSync(new URL("../src/app/sale-order-detail.tsx", import.meta.url), "utf8");
+  const daybook = readFileSync(new URL("../src/app/daybook.tsx", import.meta.url), "utf8");
+  const list = readFileSync(new URL("../src/app/voucher-list.tsx", import.meta.url), "utf8");
+  const today = readFileSync(new URL("../src/components/home/TodayTransactions.tsx", import.meta.url), "utf8");
+  assert.match(detail, /saleOrder\.status !== "cancelled" \? "Pending Sync" : saleOrder\.status/);
+  assert.match(detail, /disabled=\{isOffline\}/);
+  assert.match(daybook, /isCancelled \? "Cancelled" : "Pending Sync"/);
+  assert.match(list, /item\.is_offline_local && item\.status === "cancelled" \? "Cancelled"/);
+  assert.match(today, /transaction\.status === "cancelled" \? "Cancelled" : "Pending Sync"/);
 });
 
 test("successful Offline Edit refreshes the local Detail query before return", () => {

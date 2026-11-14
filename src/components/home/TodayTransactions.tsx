@@ -67,8 +67,8 @@ function TransactionRow({ transaction, onPress }: TransactionRowProps) {
             <Text className="text-[10px] font-semibold text-slate-500">
               {transaction.local_reference}{" · "}
             </Text>
-            <Text className="text-[10px] font-semibold text-amber-700">
-              Pending Sync
+            <Text className={`text-[10px] font-semibold ${transaction.status === "cancelled" ? "text-rose-700" : "text-amber-700"}`}>
+              {transaction.status === "cancelled" ? "Cancelled" : "Pending Sync"}
             </Text>
           </View>
         ) : null}

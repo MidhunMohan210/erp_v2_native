@@ -33,6 +33,16 @@ export type UpdateOfflineSaleOrderInput = {
   displaySnapshotJson: string;
 };
 
+export type CancelOfflineSaleOrderInput = {
+  localId: string;
+  outboxId: string;
+  userId: string;
+  companyId: string;
+  voucherType: "sale_order";
+  requestId: string;
+  expectedUpdatedAt: string;
+};
+
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function parseJsonObject(json: string, label: string): Record<string, unknown> {
@@ -171,10 +181,10 @@ export async function updateUnattemptedOfflineSaleOrder(
     // the voucher and outbox together; expectedUpdatedAt rejects stale editors.
     await database.withTransactionAsync(async () => {
       const voucher = await database.getFirstAsync<{
-        updated_at: string; sync_status: string; server_id: string | null;
+        updated_at: string; voucher_status: string; sync_status: string; server_id: string | null;
         server_voucher_number: string | null;
       }>(
-        `SELECT updated_at, sync_status, server_id, server_voucher_number FROM offline_vouchers
+        `SELECT updated_at, voucher_status, sync_status, server_id, server_voucher_number FROM offline_vouchers
          WHERE local_id = ? AND user_id = ? AND company_id = ?
            AND voucher_type = 'sale_order' AND request_id = ?`,
         input.localId, input.userId, input.companyId, input.requestId,
@@ -199,7 +209,8 @@ export async function updateUnattemptedOfflineSaleOrder(
            voucher_date = ?, amount = ?, updated_at = ?
          WHERE local_id = ? AND user_id = ? AND company_id = ?
            AND voucher_type = 'sale_order' AND request_id = ? AND updated_at = ?
-           AND sync_status = 'pending' AND server_id IS NULL`,
+           AND voucher_status = 'active' AND sync_status = 'pending'
+           AND server_id IS NULL AND server_voucher_number IS NULL`,
         input.payloadJson, input.displaySnapshotJson, input.voucherDate, input.amount,
         updatedAt, input.localId, input.userId, input.companyId,
         input.requestId, input.expectedUpdatedAt,
@@ -215,5 +226,67 @@ export async function updateUnattemptedOfflineSaleOrder(
       savedUpdatedAt = updatedAt;
     });
     return savedUpdatedAt;
+  });
+}
+
+/** Keep a cancelled, never-sent Create in local history without sending it. */
+export async function cancelUnattemptedOfflineSaleOrder(
+  input: CancelOfflineSaleOrderInput,
+): Promise<string> {
+  if (input.voucherType !== "sale_order") {
+    throw new Error("Only offline Sale Orders can use this cancel operation.");
+  }
+  if (!input.localId.trim() || !input.outboxId.trim() || !input.userId.trim() ||
+      !input.companyId.trim() || !input.requestId.trim() || !input.expectedUpdatedAt.trim()) {
+    throw new Error("The Sale Order cancel needs its saved IDs and update timestamp.");
+  }
+  return withOfflineDatabase(input.userId, async (database) => {
+    await assertOfflineVoucherAccess(input.userId, input.companyId);
+    let cancelledAt = "";
+    await database.withTransactionAsync(async () => {
+      const voucher = await database.getFirstAsync<{
+        updated_at: string; voucher_status: string; sync_status: string;
+        server_id: string | null; server_voucher_number: string | null;
+      }>(
+        `SELECT updated_at, voucher_status, sync_status, server_id, server_voucher_number
+         FROM offline_vouchers WHERE local_id = ? AND user_id = ? AND company_id = ?
+           AND voucher_type = 'sale_order' AND request_id = ?`,
+        input.localId, input.userId, input.companyId, input.requestId,
+      );
+      if (!voucher) throw new Error("This offline Sale Order is unavailable for this user and company.");
+      if (voucher.updated_at !== input.expectedUpdatedAt) {
+        throw new Error("This Sale Order changed since it was loaded. Reload it before cancelling.");
+      }
+      const jobs = await database.getAllAsync<{
+        id: string; voucher_type: string; operation: string; status: string; attempt_count: number;
+      }>(
+        "SELECT id, voucher_type, operation, status, attempt_count FROM sync_outbox WHERE voucher_local_id = ?",
+        input.localId,
+      );
+      if (!canEditUnattemptedOfflineSaleOrder(voucher, jobs) || jobs[0].id !== input.outboxId) {
+        throw new Error("This Sale Order Create job is no longer eligible for offline cancellation.");
+      }
+      // Move the version forward even if an edit and cancellation share a millisecond.
+      const updatedAt = new Date(Math.max(Date.now(), Date.parse(voucher.updated_at) + 1)).toISOString();
+      const voucherResult = await database.runAsync(
+        `UPDATE offline_vouchers SET voucher_status = 'cancelled', updated_at = ?
+         WHERE local_id = ? AND user_id = ? AND company_id = ?
+           AND voucher_type = 'sale_order' AND request_id = ? AND updated_at = ?
+           AND voucher_status = 'active' AND sync_status = 'pending'
+           AND server_id IS NULL AND server_voucher_number IS NULL`,
+        updatedAt, input.localId, input.userId, input.companyId,
+        input.requestId, input.expectedUpdatedAt,
+      );
+      if (voucherResult.changes !== 1) throw new Error("The Sale Order changed during cancellation.");
+      const jobResult = await database.runAsync(
+        `UPDATE sync_outbox SET status = 'cancelled', updated_at = ?
+         WHERE id = ? AND voucher_local_id = ? AND voucher_type = 'sale_order'
+           AND operation = 'create' AND status = 'pending' AND attempt_count = 0`,
+        updatedAt, input.outboxId, input.localId,
+      );
+      if (jobResult.changes !== 1) throw new Error("The Create job changed during cancellation.");
+      cancelledAt = updatedAt;
+    });
+    return cancelledAt;
   });
 }
