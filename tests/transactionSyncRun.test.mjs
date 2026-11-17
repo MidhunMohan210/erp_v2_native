@@ -42,10 +42,10 @@ test("manual Sync All keeps progress across navigation and rejects a duplicate r
       syncPendingSaleOrders: async (_userId, _companyId, onEvent) => {
         uploads++;
         onEvent({ type: "current", localId: "local-1", phase: "verifying" });
-        entered();
-        await hold;
         onEvent({ type: "manual_review", localId: "local-1" });
         onEvent({ type: "current", localId: "local-2", phase: "uploading" });
+        entered();
+        await hold;
         onEvent({ type: "synced", localId: "local-2" });
         onEvent({ type: "current", localId: "local-3", phase: "uploading" });
         onEvent({ type: "failed", localId: "local-3" });
@@ -54,6 +54,10 @@ test("manual Sync All keeps progress across navigation and rejects a duplicate r
     },
     "@/offline/vouchers/offlineVoucherRepository": {
       assertOnlineSaleOrderSyncAccess: async () => {},
+      listSaleOrderSyncRows: async () => [
+        { status: "uncertain" }, { status: "pending" }, { status: "pending" },
+        { status: "manual_review" },
+      ],
     },
     "@/store": { store },
     "@/store/transactionSyncSlice": slice,
@@ -61,8 +65,10 @@ test("manual Sync All keeps progress across navigation and rejects a duplicate r
   const first = coordinator.runTransactionSyncAll("user-A", "company-A");
   await started;
   assert.equal(store.getState().transactionSync.isRunning, true);
-  assert.equal(store.getState().transactionSync.currentLocalId, "local-1");
-  assert.equal(store.getState().transactionSync.phase, "verifying");
+  assert.equal(store.getState().transactionSync.currentLocalId, "local-2");
+  assert.equal(store.getState().transactionSync.phase, "uploading");
+  assert.equal(store.getState().transactionSync.totalCount, 3);
+  assert.equal(store.getState().transactionSync.manualReviewCount, 1);
   assert.equal((await coordinator.runTransactionSyncAll("user-A", "company-A")).status, "busy");
   assert.equal(uploads, 1);
   release();
@@ -120,6 +126,7 @@ test("a stopped order that remains Pending is not counted as Uncertain", async (
     },
     "@/offline/vouchers/offlineVoucherRepository": {
       assertOnlineSaleOrderSyncAccess: async () => {},
+      listSaleOrderSyncRows: async () => [{ status: "pending" }],
     },
     "@/store": { store },
     "@/store/transactionSyncSlice": slice,

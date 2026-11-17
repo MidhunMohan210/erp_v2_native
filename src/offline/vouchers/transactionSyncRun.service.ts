@@ -1,6 +1,6 @@
 import { queryClient } from "@/lib/queryClient";
 import { syncPendingSaleOrders, type SaleOrderSyncResult } from "@/offline/vouchers/offlineSaleOrderSync.service";
-import { assertOnlineSaleOrderSyncAccess } from "@/offline/vouchers/offlineVoucherRepository";
+import { assertOnlineSaleOrderSyncAccess, listSaleOrderSyncRows } from "@/offline/vouchers/offlineVoucherRepository";
 import { store } from "@/store";
 import {
   finishTransactionSync, recordTransactionSyncEvent, startTransactionSync,
@@ -23,13 +23,17 @@ export async function runTransactionSyncAll(
   // The backend accepts frozen offline tax only in development/testing.
   if (!__DEV__) return { status: "stopped", syncedCount: 0, reason: "production_disabled" };
   if (store.getState().transactionSync.isRunning) return { status: "busy", syncedCount: 0 };
+  let totalCount: number;
   try {
     await assertOnlineSaleOrderSyncAccess(userId, companyId);
+    const orders = await listSaleOrderSyncRows(userId, companyId);
+    totalCount = orders.filter((order) =>
+      order.status === "pending" || order.status === "uncertain").length;
   } catch {
     return { status: "stopped", syncedCount: 0, reason: "access_changed" };
   }
   if (store.getState().transactionSync.isRunning) return { status: "busy", syncedCount: 0 };
-  store.dispatch(startTransactionSync({ userId, companyId }));
+  store.dispatch(startTransactionSync({ userId, companyId, totalCount }));
   let result: SaleOrderSyncResult;
   try {
     result = await syncPendingSaleOrders(userId, companyId, (event) => {

@@ -1,9 +1,11 @@
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
+import type { ReactNode } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import Svg, { Circle as SvgCircle } from "react-native-svg";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ArrowRight, Building2, CheckCircle2, CircleAlert, Clock3,
-  ListChecks, ScrollText, ShieldAlert,
+  ListChecks, RefreshCw, ScrollText, ShieldAlert,
 } from "lucide-react-native";
 import { toast } from "sonner-native";
 
@@ -24,20 +26,25 @@ import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 type SyncStatusItemProps = {
   label: string;
   count: number;
-  dotColor: string;
+  icon: ReactNode;
+  last?: boolean;
 };
 
-function SyncStatusItem({ label, count, dotColor }: SyncStatusItemProps) {
+function SyncStatusItem({ label, count, icon, last = false }: SyncStatusItemProps) {
   return (
-    <View accessibilityLabel={`${count} ${label}`} className="min-w-[98px] flex-1 px-3.5 py-3.5">
-      <View className="flex-row items-center gap-1.5">
-        <View className={`h-1.5 w-1.5 rounded-full ${dotColor}`} />
-        <Text className="text-[11px] font-semibold text-slate-500">{label}</Text>
-      </View>
-      <Text className="mt-1.5 text-[23px] font-extrabold text-[#17203a]">{count}</Text>
+    <View
+      accessibilityLabel={`${count} ${label}`}
+      className={`min-w-[86px] flex-1 items-center px-2 py-2 ${last ? "" : "border-r border-[#E3EAF2]"}`}
+    >
+      {icon}
+      <Text className="mt-2 text-center text-[11px] font-medium text-slate-500">{label}</Text>
+      <Text className="mt-1 text-[23px] font-extrabold text-[#17203a]">{count}</Text>
     </View>
   );
 }
+
+// The ring circumference lets strokeDashoffset show the completed percentage.
+const progressCircleLength = 2 * Math.PI * 14;
 
 function syncStopMessage(
   reason: SaleOrderSyncResult["reason"] | null,
@@ -88,40 +95,21 @@ export default function TransactionSyncScreen() {
   );
   const syncContextMatches = sync.userId === userId && sync.companyId === companyId;
   const isRunning = syncContextMatches && sync.isRunning;
-  const canSync = __DEV__ && onlineContext && access.isSuccess && !access.isFetching && !isRunning;
   const unsuccessfulCount = sync.failedCount + sync.manualReviewCount + sync.uncertainCount;
   const pendingCount = summary.data?.pending ?? 0;
   const syncedCount = summary.data?.synced ?? 0;
   const uncertainCount = summary.data?.uncertain ?? 0;
   const attentionCount = summary.data?.needsAttention ?? 0;
   const hasEligibleWork = pendingCount + uncertainCount > 0;
-  const statusTitle = isRunning ? "Sync in Progress" :
-    attentionCount > 0 ? "Needs Attention" :
-    uncertainCount > 0 ? "Verification Required" :
-    pendingCount > 0 ? "Pending" : "All Caught Up";
-  const statusMessage = isRunning ? "Checking saved orders for this company." : attentionCount > 0
-    ? `${attentionCount} ${attentionCount === 1 ? "order needs" : "orders need"} review.`
-    : uncertainCount > 0
-      ? `${uncertainCount} ${uncertainCount === 1 ? "order needs" : "orders need"} server verification.`
-      : pendingCount > 0
-        ? `${pendingCount} ${pendingCount === 1 ? "order is" : "orders are"} waiting to sync.`
-        : "No orders are waiting to sync.";
-  const statusColor = isRunning ? "text-[#134074]" :
-    attentionCount > 0 ? "text-rose-800" :
-    uncertainCount > 0 ? "text-[#134074]" :
-    pendingCount > 0 ? "text-amber-800" : "text-emerald-800";
-  const statusIconBackground = isRunning ? "bg-[#EAF2F8]" :
-    attentionCount > 0 ? "bg-rose-50" :
-    uncertainCount > 0 ? "bg-[#EAF2F8]" :
-    pendingCount > 0 ? "bg-amber-50" : "bg-emerald-50";
-  const statusIconColor = isRunning ? "#134074" :
-    attentionCount > 0 ? "#be123c" :
-    uncertainCount > 0 ? "#134074" :
-    pendingCount > 0 ? "#b45309" : "#16803d";
-  const StatusIcon = isRunning ? ListChecks :
-    attentionCount > 0 ? ShieldAlert :
-    uncertainCount > 0 ? CircleAlert :
-    pendingCount > 0 ? Clock3 : CheckCircle2;
+  const canSync = __DEV__ && hasEligibleWork && onlineContext &&
+    access.isSuccess && !access.isFetching && !isRunning;
+  const processedCount = sync.syncedCount + unsuccessfulCount;
+  const progressPercent = sync.totalCount > 0
+    ? Math.min(100, Math.round((processedCount / sync.totalCount) * 100)) : 0;
+  const lastSyncParts = [`${sync.syncedCount} synced`];
+  if (sync.failedCount > 0) lastSyncParts.push(`${sync.failedCount} failed`);
+  if (sync.manualReviewCount > 0) lastSyncParts.push(`${sync.manualReviewCount} need review`);
+  if (sync.uncertainCount > 0) lastSyncParts.push(`${sync.uncertainCount} uncertain`);
 
   const handleSyncAll = async () => {
     if (!canSync) return;
@@ -132,7 +120,7 @@ export default function TransactionSyncScreen() {
   };
 
   return (
-    <View className="flex-1 bg-[#F5F7FB]">
+    <View className="flex-1 bg-white">
       <ScreenHeader title="Transaction Sync" />
       {!isAuthenticated || !userId ? (
         <View className="px-5 pt-5">
@@ -154,117 +142,102 @@ export default function TransactionSyncScreen() {
         />
       ) : (
         <ScrollView
-          className="flex-1 px-5"
+          className="flex-1 border-t border-[#E3EAF2] px-5"
           contentContainerStyle={{ paddingTop: 18, paddingBottom: insets.bottom + 36 }}
           showsVerticalScrollIndicator={false}
         >
-          <View className="max-w-full flex-row items-center gap-2 self-start rounded-full border border-[#E3EAF2] bg-white px-3 py-2 shadow-sm">
-            <View className="h-6 w-6 items-center justify-center rounded-full bg-[#EAF2F8]">
-              <Building2 color="#134074" size={13} />
+          <View className="flex-row items-center gap-3 py-1">
+            <View className="h-10 w-10 items-center justify-center rounded-xl bg-[#EDF3F8]">
+              <Building2 color="#134074" size={20} />
             </View>
-            <Text className="min-w-0 shrink text-[12px] font-bold text-[#334155]" numberOfLines={2}>
+            <Text className="min-w-0 flex-1 text-[16px] font-bold text-[#17203a]" numberOfLines={2}>
               {company?.name}
             </Text>
           </View>
 
-          <View className="mt-4 flex-row items-center rounded-[20px] border border-[#E3EAF2] bg-white p-4 shadow-sm">
-            <View className={`h-11 w-11 items-center justify-center rounded-2xl ${statusIconBackground}`}>
-              <StatusIcon color={statusIconColor} size={21} strokeWidth={2.1} />
-            </View>
-            <View className="ml-3 min-w-0 flex-1">
-              <Text className={`text-[15px] font-extrabold ${statusColor}`}>{statusTitle}</Text>
-              <Text className="mt-0.5 text-[12px] leading-5 text-slate-500">{statusMessage}</Text>
-            </View>
-          </View>
-
-          <View className="mt-3 overflow-hidden rounded-[20px] border border-[#E3EAF2] bg-white shadow-sm">
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1 }}>
-              <SyncStatusItem label="Pending" count={pendingCount} dotColor="bg-amber-500" />
-              <SyncStatusItem label="Synced" count={syncedCount} dotColor="bg-emerald-500" />
-              <SyncStatusItem label="Uncertain" count={uncertainCount} dotColor="bg-[#134074]" />
-              <SyncStatusItem label="Attention" count={attentionCount} dotColor="bg-rose-500" />
+          <View className="mt-6">
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, alignItems: "center" }}>
+              <SyncStatusItem label="Pending" count={pendingCount}
+                icon={<View className="h-9 w-9 items-center justify-center rounded-full bg-amber-50"><Clock3 color="#b45309" size={19} /></View>} />
+              <SyncStatusItem label="Synced" count={syncedCount}
+                icon={<View className="h-9 w-9 items-center justify-center rounded-full bg-emerald-50"><CheckCircle2 color="#16803d" size={19} /></View>} />
+              <SyncStatusItem label="Uncertain" count={uncertainCount}
+                icon={<View className="h-9 w-9 items-center justify-center rounded-full bg-[#EDF3F8]"><CircleAlert color="#134074" size={19} /></View>} />
+              <SyncStatusItem label="Attention" count={attentionCount} last
+                icon={<View className="h-9 w-9 items-center justify-center rounded-full bg-rose-50"><ShieldAlert color="#be123c" size={19} /></View>} />
             </ScrollView>
           </View>
 
-          {isRunning ? (
-            <View className="mt-4 rounded-[20px] bg-[#134074] px-4 py-4 shadow-sm">
-              <View className="flex-row items-center gap-3">
-                <View className="h-10 w-10 items-center justify-center rounded-xl bg-white/15">
-                  <ActivityIndicator color="#ffffff" size="small" />
+          <View className="mt-7">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={isRunning ? `Syncing ${progressPercent} percent` : "Sync all pending transactions"}
+              accessibilityState={{ disabled: !canSync, busy: isRunning }}
+              disabled={!canSync}
+              onPress={() => void handleSyncAll()}
+              className={`min-h-[60px] items-center justify-center rounded-[16px] px-4 py-3 ${canSync || isRunning ? "bg-[#134074]" : "bg-[#134074] opacity-50"}`}
+            >
+              {isRunning ? (
+                <View className="flex-row items-center justify-center">
+                  <Svg width={36} height={36} viewBox="0 0 36 36">
+                    <SvgCircle cx={18} cy={18} r={14} fill="none" stroke="#ffffff"
+                      strokeOpacity={0.3} strokeWidth={3} />
+                    <SvgCircle cx={18} cy={18} r={14} fill="none" stroke="#ffffff"
+                      strokeWidth={3} strokeLinecap="round"
+                      strokeDasharray={`${progressCircleLength} ${progressCircleLength}`}
+                      strokeDashoffset={progressCircleLength * (1 - progressPercent / 100)}
+                      transform="rotate(-90 18 18)" />
+                  </Svg>
+                  <Text className="ml-3 text-[15px] font-bold text-white">Syncing {progressPercent}%</Text>
                 </View>
-                <View className="min-w-0 flex-1">
-                  <Text className="text-[14px] font-extrabold text-white">Syncing transactions</Text>
-                  <Text className="mt-0.5 text-[11px] text-blue-100">
-                    {sync.syncedCount} synced · {unsuccessfulCount} need follow-up
-                  </Text>
-                </View>
-              </View>
-              {sync.currentLocalId ? (
-                <Text className="mt-3 text-[12px] font-semibold text-white">
-                  {sync.phase === "verifying" ? "Verifying" : "Uploading"} {getOfflineLocalReference(sync.currentLocalId)}
-                </Text>
-              ) : null}
-            </View>
-          ) : hasEligibleWork ? (
-            <View className="mt-4">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Sync all pending transactions"
-                accessibilityState={{ disabled: !canSync }}
-                disabled={!canSync}
-                onPress={() => void handleSyncAll()}
-                className={`min-h-16 flex-row items-center rounded-[20px] px-4 py-3.5 shadow-sm ${canSync ? "bg-[#134074]" : "bg-slate-300"}`}
-              >
-                <View className="h-10 w-10 items-center justify-center rounded-xl bg-white/15">
+              ) : (
+                <View className="flex-row items-center justify-center">
                   <ListChecks color="#ffffff" size={20} />
+                  <Text className="ml-2 text-[15px] font-bold text-white">Sync All</Text>
                 </View>
-                <View className="ml-3 min-w-0 flex-1">
-                  <Text className="text-[15px] font-extrabold text-white">Sync All</Text>
-                  <Text className="mt-0.5 text-[11px] text-blue-100">
-                    {uncertainCount > 0 ? "Verify and sync saved orders" : "Send saved orders securely"}
+              )}
+            </Pressable>
+            {isRunning ? (
+              <View className="mt-2 px-1">
+                {sync.currentLocalId ? (
+                  <Text className="text-[12px] text-slate-600">
+                    {sync.phase === "verifying" ? "Verifying" : "Uploading"} {getOfflineLocalReference(sync.currentLocalId)}
                   </Text>
-                </View>
-                <ArrowRight color="#ffffff" size={19} />
-              </Pressable>
-              {!__DEV__ ? (
-                <Text className="mt-2 text-center text-[12px] text-slate-500">Sync is not available in this build.</Text>
-              ) : !onlineContext ? (
-                <Text className="mt-2 text-center text-[12px] text-slate-500">Switch to Online mode to sync transactions.</Text>
-              ) : access.isError ? (
-                <Text className="mt-2 text-center text-[12px] text-rose-700">Confirmed company access is required to sync.</Text>
-              ) : null}
-            </View>
-          ) : (
-            <View className="mt-4 flex-row items-center rounded-2xl border border-[#E3EAF2] bg-white px-4 py-3">
-              {attentionCount > 0 ? <CircleAlert color="#be123c" size={18} /> : <CheckCircle2 color="#16803d" size={18} />}
-              <Text className="ml-2 min-w-0 flex-1 text-[12px] font-medium text-slate-600">
-                {attentionCount > 0 ? "No orders are ready to sync. Review the orders needing attention." : "Sync queue is up to date."}
+                ) : null}
+                <Text className="mt-1 text-[11px] text-slate-500">
+                  {processedCount} of {sync.totalCount} checked · {sync.syncedCount} synced
+                </Text>
+              </View>
+            ) : !hasEligibleWork && attentionCount > 0 ? (
+              <Text className="mt-2 text-center text-[12px] text-slate-500">
+                Review the orders needing attention before they can sync.
               </Text>
-            </View>
-          )}
-
-          <View className="mb-3 mt-7 flex-row flex-wrap items-center justify-between gap-2">
-            <Text className="text-[17px] font-extrabold text-[#17203a]">Transactions</Text>
-            <Text className="text-[11px] font-semibold text-slate-400">ON THIS DEVICE</Text>
+            ) : hasEligibleWork && !__DEV__ ? (
+              <Text className="mt-2 text-center text-[12px] text-slate-500">Sync is not available in this build.</Text>
+            ) : hasEligibleWork && !onlineContext ? (
+              <Text className="mt-2 text-center text-[12px] text-slate-500">Switch to Online mode to sync transactions.</Text>
+            ) : hasEligibleWork && access.isError ? (
+              <Text className="mt-2 text-center text-[12px] text-rose-700">Confirmed company access is required to sync.</Text>
+            ) : null}
           </View>
+
+          <Text className="mb-3 mt-10 text-[18px] font-bold text-[#17203a]">Transactions</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="View Sales Order sync status"
             onPress={() => router.push("/sale-order-sync")}
-            className="min-h-20 flex-row items-center rounded-[20px] border border-[#E3EAF2] bg-white p-4 shadow-sm"
+            className="min-h-[78px] flex-row items-center border-y border-[#E3EAF2] py-3"
           >
-            <View className="h-11 w-11 items-center justify-center rounded-2xl bg-[#EAF2F8]">
+            <View className="h-11 w-11 items-center justify-center rounded-xl bg-[#EDF3F8]">
               <ScrollText color="#134074" size={21} />
             </View>
-            <View className="ml-3 min-w-0 flex-1">
-              <Text className="text-[15px] font-extrabold text-[#17203a]">Sales Orders</Text>
+            <View className="ml-4 min-w-0 flex-1">
+              <Text className="text-[15px] font-bold text-[#17203a]">Sales Orders</Text>
               <Text className="mt-0.5 text-[12px] text-slate-500">
                 {summary.data?.saleOrderCount ?? 0} saved on this device
               </Text>
             </View>
-            <View className="h-8 w-8 items-center justify-center rounded-full bg-[#F3F6FA]">
-              <ArrowRight color="#134074" size={17} />
-            </View>
+            <ArrowRight color="#134074" size={20} />
           </Pressable>
           {summary.data?.saleOrderCount === 0 ? (
             <Text className="mt-3 px-1 text-[12px] text-slate-500">
@@ -273,16 +246,14 @@ export default function TransactionSyncScreen() {
           ) : null}
 
           {syncContextMatches && sync.result ? (
-            <View className="mt-5 border-t border-[#E3EAF2] px-1 pt-4">
-              <View className="flex-row flex-wrap items-center gap-2">
-                <View className={`h-2 w-2 rounded-full ${sync.result === "complete" ? "bg-emerald-500" : "bg-amber-500"}`} />
-                <Text className="text-[12px] font-bold text-slate-700">
-                  Last sync run · {sync.result === "complete" ? "Finished" : "Stopped"}
+            <View className="mt-4 px-1">
+              <View className="flex-row items-start gap-3">
+                <RefreshCw color="#64748b" size={17} />
+                <View className="h-5 w-px bg-[#D8DFE8]" />
+                <Text className="min-w-0 flex-1 text-[11px] leading-5 text-slate-500">
+                  Last sync · {lastSyncParts.join(" · ")}
                 </Text>
               </View>
-              <Text className="mt-1.5 text-[11px] leading-5 text-slate-500">
-                {sync.syncedCount} synced · {sync.failedCount} failed · {sync.manualReviewCount} need review · {sync.uncertainCount} uncertain
-              </Text>
               {sync.result === "stopped" ? (
                 <Text className="mt-2 text-[11px] leading-5 text-amber-800">
                   {sync.lastLocalId ? `${getOfflineLocalReference(sync.lastLocalId)} · ` : ""}

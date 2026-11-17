@@ -9,6 +9,7 @@ type TransactionSyncState = {
   currentLocalId: string | null;
   lastLocalId: string | null;
   phase: "verifying" | "uploading" | null;
+  totalCount: number;
   syncedCount: number;
   failedCount: number;
   manualReviewCount: number;
@@ -25,6 +26,7 @@ const initialState: TransactionSyncState = {
   currentLocalId: null,
   lastLocalId: null,
   phase: null,
+  totalCount: 0,
   syncedCount: 0,
   failedCount: 0,
   manualReviewCount: 0,
@@ -40,7 +42,7 @@ const transactionSyncSlice = createSlice({
   reducers: {
     startTransactionSync: (
       state,
-      action: PayloadAction<{ userId: string; companyId: string }>,
+      action: PayloadAction<{ userId: string; companyId: string; totalCount: number }>,
     ) => {
       if (state.isRunning) return;
       state.isRunning = true;
@@ -49,6 +51,7 @@ const transactionSyncSlice = createSlice({
       state.currentLocalId = null;
       state.lastLocalId = null;
       state.phase = null;
+      state.totalCount = action.payload.totalCount;
       state.syncedCount = 0;
       state.failedCount = 0;
       state.manualReviewCount = 0;
