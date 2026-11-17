@@ -1,6 +1,7 @@
-import { ScrollView, Text, View } from "react-native";
+import { useState } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Building2, CalendarDays, CircleAlert, FileText, Hash } from "lucide-react-native";
+import { Building2, Check, CircleAlert, FileText } from "lucide-react-native";
 
 import { PageError } from "@/components/feedback/PageError";
 import { PageLoader } from "@/components/feedback/PageLoader";
@@ -20,6 +21,21 @@ const statusLabels = {
   cancelled: "Cancelled",
 };
 
+type SyncFilter = "all" | "pending" | "uncertain" | "attention" | "synced";
+
+function matchesFilter(order: SaleOrderSyncRow, filter: SyncFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "attention") return order.status === "failed" || order.status === "manual_review";
+  return order.status === filter;
+}
+
+function formatVoucherDate(date: string): string {
+  // Noon avoids shifting a date-only voucher across time zones.
+  const value = new Date(`${date.slice(0, 10)}T12:00:00`);
+  return Number.isNaN(value.getTime()) ? date.slice(0, 10) :
+    value.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
+
 function statusBadgeColors(status: SaleOrderSyncRow["status"]) {
   if (status === "synced") return { background: "bg-emerald-50", text: "text-emerald-700" };
   if (status === "pending") return { background: "bg-amber-50", text: "text-amber-700" };
@@ -30,58 +46,33 @@ function statusBadgeColors(status: SaleOrderSyncRow["status"]) {
   return { background: "bg-slate-100", text: "text-slate-600" };
 }
 
-function SyncOrderCard({ order }: { order: SaleOrderSyncRow }) {
+function SyncOrderRow({ order, shaded }: { order: SaleOrderSyncRow; shaded: boolean }) {
   const badgeColors = statusBadgeColors(order.status);
   return (
-    <View className="mb-3 rounded-[22px] border border-slate-200 bg-white p-4 shadow-sm">
-      <View className="flex-row items-start">
-        <View className="h-11 w-11 items-center justify-center rounded-2xl bg-[#eef3f8]">
-          <FileText color="#134074" size={21} />
-        </View>
-        <View className="ml-3 flex-1">
-          <Text className="text-[15px] font-bold text-slate-900">
-            {getOfflineLocalReference(order.localId)}
-          </Text>
-          <Text className="mt-0.5 text-[11px] text-slate-500">Sales Order</Text>
-        </View>
-        <View className={`rounded-full px-3 py-1.5 ${badgeColors.background}`}>
-          <Text className={`text-[11px] font-bold ${badgeColors.text}`}>
+    <View className={`border-b border-[#E3EAF2] px-3 py-4 ${shaded ? "bg-[#F7F9FC]" : "bg-white"}`}>
+      <View className="flex-row items-start justify-between gap-3">
+        <Text className="min-w-0 flex-1 text-[16px] font-bold text-[#17203a]">
+          {order.voucherNumber ?? "Number Pending"}
+        </Text>
+        <View className={`flex-row items-center rounded-full px-2.5 py-1 ${badgeColors.background}`}>
+          {order.status === "synced" ? <Check color="#16803d" size={13} /> : null}
+          <Text className={`${order.status === "synced" ? "ml-1" : ""} text-[11px] font-bold ${badgeColors.text}`}>
             {statusLabels[order.status]}
           </Text>
         </View>
       </View>
-
-      <View className="my-4 h-px bg-slate-100" />
-      <View className="flex-row justify-between">
-        <View className="flex-1">
-          <View className="flex-row items-center">
-            <CalendarDays color="#94a3b8" size={15} />
-            <Text className="ml-1.5 text-[11px] font-semibold text-slate-500">DATE</Text>
-          </View>
-          <Text className="mt-1.5 text-[13px] font-semibold text-slate-800">
-            {order.voucherDate.slice(0, 10)}
-          </Text>
-        </View>
-        <View className="items-end">
-          <Text className="text-[11px] font-semibold text-slate-500">AMOUNT</Text>
-          <Text className="mt-1.5 text-[16px] font-bold text-slate-900">
-            ₹{Number(order.amount).toFixed(2)}
-          </Text>
-        </View>
+      <View className="mt-3 flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <Text className="min-w-0 shrink text-[12px] text-slate-500">
+          {formatVoucherDate(order.voucherDate)} · {getOfflineLocalReference(order.localId)}
+        </Text>
+        <Text className="text-[15px] font-bold text-[#17203a]">
+          ₹{Number(order.amount).toFixed(2)}
+        </Text>
       </View>
-
-      {order.voucherNumber ? (
-        <View className="mt-4 flex-row items-center rounded-xl bg-emerald-50 px-3 py-2.5">
-          <Hash color="#16803d" size={17} />
-          <Text className="ml-2 flex-1 text-[12px] font-semibold text-emerald-800">
-            Official voucher number: {order.voucherNumber}
-          </Text>
-        </View>
-      ) : null}
       {order.reason ? (
-        <View className="mt-4 flex-row items-start rounded-xl bg-amber-50 px-3 py-3">
-          <CircleAlert color="#b45309" size={17} />
-          <Text className="ml-2 flex-1 text-[12px] leading-5 text-amber-900">
+        <View className="mt-3 flex-row items-start gap-2">
+          <CircleAlert color="#b45309" size={15} />
+          <Text className="min-w-0 flex-1 text-[12px] leading-5 text-amber-900">
             {order.reason}
           </Text>
         </View>
@@ -91,6 +82,7 @@ function SyncOrderCard({ order }: { order: SaleOrderSyncRow }) {
 }
 
 export default function SaleOrderSyncScreen() {
+  const [filter, setFilter] = useState<SyncFilter>("all");
   const insets = useSafeAreaInsets();
   const userId = useAppSelector((state) => state.auth.user?._id ?? "");
   const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated);
@@ -102,9 +94,18 @@ export default function SaleOrderSyncScreen() {
   const mode = getSaleOrderMasterMode(appMode, userId, companyId, isOfflineSession);
   const ready = isAuthenticated && mode !== "unavailable" && !isCompanyLoading;
   const orders = useSaleOrderSyncRowsQuery(userId, companyId, ready);
+  const allOrders = orders.data ?? [];
+  const visibleOrders = allOrders.filter((order) => matchesFilter(order, filter));
+  const filters: { key: SyncFilter; label: string; count: number }[] = [
+    { key: "all", label: "All", count: allOrders.length },
+    { key: "pending", label: "Pending", count: allOrders.filter((order) => order.status === "pending").length },
+    { key: "uncertain", label: "Uncertain", count: allOrders.filter((order) => order.status === "uncertain").length },
+    { key: "attention", label: "Attention", count: allOrders.filter((order) => matchesFilter(order, "attention")).length },
+    { key: "synced", label: "Synced", count: allOrders.filter((order) => order.status === "synced").length },
+  ];
 
   return (
-    <View className="flex-1 bg-slate-50">
+    <View className="flex-1 bg-white">
       <ScreenHeader title="Sales Order Sync" />
       {!isAuthenticated || !userId ? (
         <View className="px-5 pt-5">
@@ -125,47 +126,63 @@ export default function SaleOrderSyncScreen() {
           onRetry={() => void orders.refetch()}
         />
       ) : (
-        <ScrollView
-          className="flex-1 px-6"
-          contentContainerStyle={{ paddingTop: 20, paddingBottom: insets.bottom + 40 }}
-          showsVerticalScrollIndicator={false}
-        >
-          <View className="flex-row items-center gap-3 rounded-[22px] border border-slate-200 bg-white p-4 shadow-sm">
-            <View className="h-11 w-11 items-center justify-center rounded-2xl bg-[#eef3f8]">
-              <Building2 color="#134074" size={21} />
-            </View>
-            <View className="flex-1">
-              <Text className="text-[10px] font-bold tracking-[1.5px] text-slate-400">ACTIVE COMPANY</Text>
-              <Text className="mt-0.5 text-base font-bold text-slate-900">{company?.name}</Text>
-            </View>
+        <View className="flex-1 border-t border-[#E3EAF2]">
+          <View className="flex-row items-center gap-2 px-5 pt-[18px]">
+            <Building2 color="#64748b" size={17} />
+            <Text className="min-w-0 flex-1 text-[13px] text-slate-600" numberOfLines={2}>
+              {company?.name} · {allOrders.length} local {allOrders.length === 1 ? "order" : "orders"}
+            </Text>
           </View>
-          <View className="mb-3 mt-6 flex-row items-end justify-between">
-            <View>
-              <Text className="text-[18px] font-bold text-slate-900">Sales Orders</Text>
-              <Text className="mt-1 text-[13px] text-slate-500">
-                Saved locally on this device
-              </Text>
-            </View>
-            <View className="rounded-full bg-[#eef3f8] px-3 py-1.5">
-              <Text className="text-[12px] font-bold text-[#134074]">
-                {orders.data?.length ?? 0} total
-              </Text>
-            </View>
-          </View>
-          {orders.data?.length === 0 ? (
-            <View className="items-center rounded-[22px] border border-slate-200 bg-white px-6 py-10 shadow-sm">
-              <View className="h-14 w-14 items-center justify-center rounded-2xl bg-[#eef3f8]">
-                <FileText color="#134074" size={26} />
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            className="mt-5 flex-grow-0"
+            contentContainerStyle={{ gap: 8, paddingLeft: 20, paddingRight: 20 }}
+          >
+            {filters.map((option) => (
+              <Pressable
+                key={option.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: filter === option.key }}
+                onPress={() => setFilter(option.key)}
+                className={`rounded-full px-3 py-2 ${filter === option.key ? "bg-[#134074]" : "bg-[#F1F5F9]"}`}
+              >
+                <Text className={`text-[12px] font-semibold ${filter === option.key ? "text-white" : "text-slate-700"}`}>
+                  {option.label} {option.count}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+
+          <ScrollView
+            className="mt-5 flex-1 px-5"
+            contentContainerStyle={{ paddingBottom: insets.bottom + 36 }}
+            showsVerticalScrollIndicator={false}
+          >
+            {visibleOrders.length === 0 ? (
+              <View className="items-center border-t border-[#E3EAF2] px-5 py-10">
+                <View className="h-12 w-12 items-center justify-center rounded-xl bg-[#EDF3F8]">
+                  <FileText color="#134074" size={23} />
+                </View>
+                <Text className="mt-3 text-[15px] font-bold text-[#17203a]">
+                  {allOrders.length === 0 ? "No local Sales Orders" : "No orders in this status"}
+                </Text>
+                <Text className="mt-1 text-center text-[12px] leading-5 text-slate-500">
+                  {allOrders.length === 0
+                    ? "Orders saved on this device for the selected company will appear here."
+                    : "Choose another status to view saved orders."}
+                </Text>
               </View>
-              <Text className="mt-4 text-[16px] font-bold text-slate-900">No local Sales Orders</Text>
-              <Text className="mt-2 text-center text-[13px] leading-5 text-slate-500">
-                Orders saved on this device for the selected company will appear here.
-              </Text>
-            </View>
-          ) : orders.data?.map((order) => (
-            <SyncOrderCard key={order.localId} order={order} />
-          ))}
-        </ScrollView>
+            ) : (
+              <View className="border-t border-[#E3EAF2]">
+                {visibleOrders.map((order, index) => (
+                  <SyncOrderRow key={order.localId} order={order} shaded={index % 2 === 1} />
+                ))}
+              </View>
+            )}
+          </ScrollView>
+        </View>
       )}
     </View>
   );
