@@ -166,6 +166,7 @@ export default function SettingsOfflineDataScreen() {
   const userId = useAppSelector((state) => state.auth.user?._id);
   const selectedCompany = useAppSelector((state) => state.company.selectedCompany);
   const appMode = useAppSelector((state) => state.appMode);
+  const isTransactionSyncRunning = useAppSelector((state) => state.transactionSync.isRunning);
   const currentPartyContext = useRef({ userId, companyId: selectedCompany?._id });
   const currentProductContext = useRef({ userId, companyId: selectedCompany?._id });
   const currentPriceLevelContext = useRef({ userId, companyId: selectedCompany?._id });
@@ -561,6 +562,10 @@ export default function SettingsOfflineDataScreen() {
   }, [isAnyDownloadRunning, masterStatusesSettled, selectedCompany?._id, userId]);
 
   const handleSwitchOffline = async () => {
+    if (isTransactionSyncRunning) {
+      toast.error("Wait for Transaction Sync to finish before switching modes.");
+      return;
+    }
     if (!userId || !selectedCompany?._id || isSwitchingOffline) return;
     const companyId = selectedCompany._id;
     const generation = getCurrentContextGeneration();
@@ -971,6 +976,7 @@ export default function SettingsOfflineDataScreen() {
     appMode.userId === userId &&
     appMode.companyId === selectedCompany?._id &&
     appMode.mode === "online" &&
+    !isTransactionSyncRunning &&
     !appMode.isLoading;
 
   return (

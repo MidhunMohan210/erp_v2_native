@@ -18,6 +18,23 @@ The backend is authoritative for final numbering and the unique
 `cmp_id + request_id` idempotency rule. It returns 201 for a new order, 200 for
 an identical replay, and 409 if a request ID is reused with different input.
 
+## Backend idempotency hardening, Batch 1
+
+`erp_v2/backend/services/saleOrder.service.js` hashes a normalized Create
+request before entering the transaction. Version 2 includes the selected
+series and Price Level snapshots, item units and alternate quantities, rates,
+taxes, discounts, item snapshot fields, document discounts, additional charges,
+and despatch details. Equivalent supported aliases and numeric strings produce
+the same hash. Existing unversioned fingerprints retain their original
+comparison, so old orders are not rewritten. A request ID conflict returns 409;
+an identical replay returns the existing order with 200. The transaction in
+`erp_v2/backend/services/voucherIdentity.service.js` still issues the final
+number and inserts one Sale Order and VoucherTimeline entry. Backend validation
+and calculations remain in `saleOrderDocument.service.js` and
+`calculation.service.js`; the Create payload, native Redux draft, persisted
+pending payload, and success/error UI are unchanged. No offline worker is part
+of this batch.
+
 ## Create and retry flow
 
 ```text

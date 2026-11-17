@@ -130,6 +130,7 @@ export default function SaleOrderEditScreen() {
     dispatch(loadSaleOrderForEdit({
       companyId, saleOrder,
       requestId: isOffline ? offlineEditQuery.data?.requestId : undefined,
+      isOffline,
     }));
   }, [companyId, dispatch, isOffline, offlineEditQuery.data?.requestId, saleOrder, saleOrderQuery.isFetching]);
 

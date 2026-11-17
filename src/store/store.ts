@@ -8,6 +8,7 @@ import receiptDraftReducer from "@/store/receiptDraftSlice";
 import receiptEditReducer from "@/store/receiptEditSlice";
 import saleDraftReducer from "@/store/saleDraftSlice";
 import voucherDraftReducer from "@/store/voucherDraftSlice";
+import transactionSyncReducer from "@/store/transactionSyncSlice";
 
 // Handles: Redux state, action history, time-travel via browser DevTools
 export const store = configureStore({
@@ -19,6 +20,7 @@ export const store = configureStore({
     receiptEdit: receiptEditReducer,
     saleDraft: saleDraftReducer,
     voucherDraft: voucherDraftReducer,
+    transactionSync: transactionSyncReducer,
   },
   devTools: false,
   enhancers: (getDefaultEnhancers) =>

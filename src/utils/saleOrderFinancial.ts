@@ -97,6 +97,7 @@ export function calculateSaleOrderItemsPreview(
 export function calculateSaleOrderChargePreview(
   charge: SaleOrderAdditionalCharge,
   taxType: SaleTaxType,
+  useFrozenCess = false,
 ): SaleOrderAdditionalCharge {
   const value = decimal(charge.value);
   const sign = charge.action === "subtract" ? -1 : 1;
@@ -104,19 +105,22 @@ export function calculateSaleOrderChargePreview(
   const cgst = taxType === "cgst_sgst" ? money(value.times(decimal(charge.cgst)).div(100)) : zero;
   const sgst = taxType === "cgst_sgst" ? money(value.times(decimal(charge.sgst)).div(100)) : zero;
   const tax = igst.plus(cgst).plus(sgst);
+  // Offline sync uses the saved charge rates; Online keeps its existing zero-cess treatment.
+  const cess = useFrozenCess ? money(value.times(decimal(charge.cess)).div(100)) : zero;
+  const addlCess = useFrozenCess ? money(value.times(decimal(charge.addlCess)).div(100)) : zero;
+  const stateCess = useFrozenCess ? money(value.times(decimal(charge.stateCess)).div(100)) : zero;
   const signed = (amount: Decimal) => amount.times(sign).toNumber();
 
-  // Charge cess rates are snapshots; the backend currently calculates zero charge cess.
   return {
     ...charge,
     igstAmount: signed(igst),
     cgstAmount: signed(cgst),
     sgstAmount: signed(sgst),
     taxAmount: signed(tax),
-    cessAmount: 0,
-    addlCessAmount: 0,
-    stateCessAmount: 0,
-    finalValue: signed(money(value).plus(tax)),
+    cessAmount: signed(cess),
+    addlCessAmount: signed(addlCess),
+    stateCessAmount: signed(stateCess),
+    finalValue: signed(money(value).plus(tax).plus(cess).plus(addlCess).plus(stateCess)),
   };
 }
 
@@ -124,8 +128,9 @@ export function calculateSaleOrderChargesPreview(
   charges: SaleOrderAdditionalCharge[],
   taxType: SaleTaxType,
   itemTotal: number,
+  useFrozenCess = false,
 ): { charges: SaleOrderAdditionalCharge[]; totals: SaleOrderAdditionalChargeTotals } {
-  const calculatedCharges = charges.map((charge) => calculateSaleOrderChargePreview(charge, taxType));
+  const calculatedCharges = charges.map((charge) => calculateSaleOrderChargePreview(charge, taxType, useFrozenCess));
   const totalAdditionalCharge = sum(calculatedCharges.map((charge) => charge.finalValue));
   const finalAmount = decimal(itemTotal).plus(totalAdditionalCharge).toNumber();
   return {
@@ -136,9 +141,9 @@ export function calculateSaleOrderChargesPreview(
       totalAdditionalChargeIgstAmount: sum(calculatedCharges.map((charge) => charge.igstAmount)),
       totalAdditionalChargeCgstAmount: sum(calculatedCharges.map((charge) => charge.cgstAmount)),
       totalAdditionalChargeSgstAmount: sum(calculatedCharges.map((charge) => charge.sgstAmount)),
-      totalAdditionalChargeCessAmount: 0,
-      totalAdditionalChargeAddlCessAmount: 0,
-      totalAdditionalChargeStateCessAmount: 0,
+      totalAdditionalChargeCessAmount: sum(calculatedCharges.map((charge) => charge.cessAmount)),
+      totalAdditionalChargeAddlCessAmount: sum(calculatedCharges.map((charge) => charge.addlCessAmount)),
+      totalAdditionalChargeStateCessAmount: sum(calculatedCharges.map((charge) => charge.stateCessAmount)),
       amountWithAdditionalCharge: finalAmount,
       finalAmount,
     },

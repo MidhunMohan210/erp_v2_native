@@ -10,6 +10,7 @@ import type { SaleOrderDetail } from "@/types/saleOrder";
 
 type EditRow = {
   request_id: string;
+  created_at: string;
   updated_at: string;
   voucher_status: string;
   sync_status: string;
@@ -30,6 +31,7 @@ export type OfflineSaleOrderEditData = {
   requestId: string;
   outboxId: string;
   expectedUpdatedAt: string;
+  offlineCreatedAt: string;
 };
 
 /** Load sale order with all its price levels. */
@@ -42,7 +44,7 @@ export async function getOfflineSaleOrderForEdit(
   return withOfflineDatabase(userId, async (database) => {
     await assertOfflineVoucherAccess(userId, companyId);
     const row = await database.getFirstAsync<EditRow>(
-      `SELECT request_id, updated_at, voucher_status, sync_status, server_id, server_voucher_number
+      `SELECT request_id, created_at, updated_at, voucher_status, sync_status, server_id, server_voucher_number
        FROM offline_vouchers WHERE local_id = ? AND user_id = ? AND company_id = ?
          AND voucher_type = 'sale_order'`,
       localId, userId, companyId,
@@ -73,6 +75,7 @@ export async function getOfflineSaleOrderForEdit(
       requestId: row.request_id,
       outboxId: job.id,
       expectedUpdatedAt: row.updated_at,
+      offlineCreatedAt: row.created_at,
     };
   });
 }
@@ -102,6 +105,7 @@ export function prepareOfflineSaleOrderEditUpdate(
   };
   const attempt = prepareOfflineSaleOrderAttempt(
     userId, companyId, createDraft, edit.saleOrder._id, edit.outboxId,
+    edit.offlineCreatedAt,
   );
   return { ...attempt, voucherType: "sale_order", expectedUpdatedAt: edit.expectedUpdatedAt };
 }

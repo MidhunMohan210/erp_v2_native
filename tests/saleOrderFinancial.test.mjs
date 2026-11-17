@@ -22,6 +22,15 @@ const {
   calculateSaleOrderItemsPreview,
   calculateSaleOrderChargesPreview,
 } = nativeModule.exports;
+const payloadSource = readFileSync(new URL("../src/services/saleOrder.service.ts", import.meta.url), "utf8");
+const payloadCode = ts.transpileModule(payloadSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const payloadModule = { exports: {} };
+vm.runInNewContext(`(function(require, module, exports) { ${payloadCode} })`)(
+  () => ({}), payloadModule, payloadModule.exports,
+);
+const { buildCreateSaleOrderPayload } = payloadModule.exports;
 
 function item(overrides = {}) {
   return {
@@ -134,6 +143,97 @@ for (const scenario of cases) {
     }
   });
 }
+
+for (const scenario of [
+  { name: "IGST add and subtract with fractional charge cess", taxType: "igst",
+    charges: [charge({ value: "0.335", cess: 1.5, addlCess: 2.5, stateCess: 4 }),
+      charge({ value: "1.005", action: "subtract", cess: 1.5, addlCess: 2.5, stateCess: 4 })] },
+  { name: "CGST and SGST with independently rounded cess components", taxType: "cgst_sgst",
+    charges: [charge({ value: "0.335", cess: 1.5, addlCess: 2.5, stateCess: 4 }),
+      charge({ value: "1.005", action: "subtract", cess: 1.5, addlCess: 2.5, stateCess: 4 })] },
+]) {
+  test(`Offline Sale Order calculation: ${scenario.name}`, async () => {
+    const items = calculateSaleOrderItemsPreview([item({ billedQty: 2, rate: 100 })], scenario.taxType);
+    const charges = calculateSaleOrderChargesPreview(scenario.charges, scenario.taxType, items.totals.itemTotal, true);
+    const payload = buildCreateSaleOrderPayload({
+      companyId: "company-1", requestId: "request-1", transactionDate: "2026-11-17",
+      selectedSeries: { _id: "series-1", seriesName: "SO" },
+      party: { _id: "party-1" }, taxType: scenario.taxType,
+      selectedPriceLevel: null, despatchDetails: {}, items: items.items,
+      itemTotals: items.totals,
+      additionalCharges: charges.charges.map((row, index) => ({
+        ...row, _id: `row-${index}`, additionalChargeId: `charge-${index}`,
+        option: "Freight", hsn: "9968",
+      })),
+      additionalChargeTotals: charges.totals,
+    });
+    const { calculateSaleOrderDocument } = await import(backendUrl.href);
+    const backend = calculateSaleOrderDocument(payload.items, payload.additionalCharges,
+      null, payload.tax_type, { useFrozenChargeCess: true });
+    for (let index = 0; index < backend.charges.length; index += 1) {
+      const native = charges.charges[index];
+      const saved = payload.additionalCharges[index];
+      const calculated = backend.charges[index];
+      for (const [nativeField, backendField] of Object.entries({
+        igstAmount: "igst_amount", cgstAmount: "cgst_amount", sgstAmount: "sgst_amount",
+        taxAmount: "tax_amount", cessAmount: "cess_amount",
+        addlCessAmount: "addl_cess_amount", stateCessAmount: "state_cess_amount",
+        finalValue: "final_value",
+      })) {
+        assert.equal(native[nativeField], calculated[backendField], nativeField);
+        assert.equal(saved[nativeField], calculated[backendField], `payload ${nativeField}`);
+      }
+    }
+    for (const [payloadField, backendField] of Object.entries({
+      totalAdditionalCharge: "totalAdditionalCharge",
+      totalAdditionalChargeTaxAmount: "totalAdditionalChargeTax",
+      totalAdditionalChargeCessAmt: "totalAdditionalChargeCess",
+      totalAdditionalChargeAddlCessAmt: "totalAdditionalChargeAddlCess",
+      totalAdditionalChargeStateCessAmt: "totalAdditionalChargeStateCess",
+      finalAmount: "grandTotal",
+    })) {
+      assert.equal(payload[payloadField], backend.totals[backendField], payloadField);
+    }
+    assert.equal(charges.totals.finalAmount, backend.totals.grandTotal);
+    assert.equal(charges.charges[1].finalValue < 0, true);
+    assert.equal(charges.charges[1].cessAmount < 0, true);
+  });
+}
+
+test("Sale Order draft uses offline charge cess only in offline calculation mode", () => {
+  const source = readFileSync(new URL("../src/store/voucherDraftSlice.ts", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const module = { exports: {} };
+  vm.runInNewContext(`(function(require, module, exports) { ${code} })`)(
+    (name) => {
+      if (name === "@reduxjs/toolkit") return require("@reduxjs/toolkit");
+      if (name === "@/utils/saleOrder") return { repriceSaleOrderItemForPriceLevel: (row) => row };
+      if (name === "@/utils/saleOrderFinancial") return nativeModule.exports;
+      throw new Error(`Unexpected import ${name}`);
+    }, module, module.exports,
+  );
+  const slice = module.exports;
+  let state = slice.default(undefined, slice.startVoucherDraft({
+    voucherType: "saleOrder", companyId: "company-1", transactionDate: "2026-11-17",
+    requestId: "request-1",
+  }));
+  state = slice.default(state, slice.setVoucherItems([item({ billedQty: 2, rate: 100 })]));
+  state = slice.default(state, slice.setVoucherAdditionalCharges([charge({
+    value: "10", cess: 1, addlCess: 2, stateCess: 3,
+  })]));
+  assert.equal(state.additionalCharges[0].cessAmount, 0);
+  const onlineTotal = state.additionalChargeTotals.finalAmount;
+  state = slice.default(state, slice.setVoucherOfflineCalculation(true));
+  assert.equal(state.additionalCharges[0].cessAmount, 0.1);
+  assert.equal(state.additionalCharges[0].addlCessAmount, 0.2);
+  assert.equal(state.additionalCharges[0].stateCessAmount, 0.3);
+  assert.equal(state.additionalChargeTotals.finalAmount, onlineTotal + 0.6);
+  state = slice.default(state, slice.setVoucherOfflineCalculation(false));
+  assert.equal(state.additionalCharges[0].cessAmount, 0);
+  assert.equal(state.additionalChargeTotals.finalAmount, onlineTotal);
+});
 
 test("Price Level reprices every item, including a manual rate, and missing rates become zero", () => {
   const source = readFileSync(new URL("../src/utils/saleOrder.ts", import.meta.url), "utf8");

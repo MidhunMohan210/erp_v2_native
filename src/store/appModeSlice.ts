@@ -79,6 +79,7 @@ function isActiveModeContext(
 export const restoreAppMode =
   (context: ModeContext): AppThunk<Promise<void>> =>
   async (dispatch, getState) => {
+    if (getState().transactionSync.isRunning) return;
     const generation = getCurrentContextGeneration();
     if (!isActiveModeContext(getState, context, generation)) return;
     dispatch(beginModeContext(context));
@@ -121,6 +122,7 @@ export const switchAppMode =
     context: ModeContext,
   ): AppThunk<Promise<ModeSwitchResult>> =>
   async (dispatch, getState) => {
+    if (getState().transactionSync.isRunning) return "unavailable";
     const generation = getCurrentContextGeneration();
     if (
       !context.userId ||
@@ -149,12 +151,16 @@ export const switchAppMode =
     )
       return "unavailable";
     if (!isActiveModeContext(getState, context, generation)) return "stale";
+    if (getState().transactionSync.isRunning) return "unavailable";
     await saveAppMode(context.userId, context.companyId, target);
+    if (getState().transactionSync.isRunning) return "unavailable";
     if (!isActiveModeContext(getState, context, generation)) return "stale";
     // A mode change must not show business results cached under the old mode.
     await queryClient.cancelQueries(); //tells React Query to cancel requests currently fetching and waits for cancellation to settle.
+    if (getState().transactionSync.isRunning) return "unavailable";
     queryClient.clear(); //removes stored query results (and the mutation cache), so the next context cannot display them.
     if (!isActiveModeContext(getState, context, generation)) return "stale";
+    if (getState().transactionSync.isRunning) return "unavailable";
     dispatch(finishModeContext({ ...context, mode: target }));
     return "changed";
   };

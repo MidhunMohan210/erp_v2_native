@@ -73,6 +73,7 @@ export const {
 export const persistSelectedCompany =
   (company: CompanySummary): AppThunk =>
   async (dispatch, getState) => {
+    if (getState().transactionSync.isRunning) return;
     const userId = getState().auth.user?._id;
     if (!userId) return;
     // Offline authorization is fixed to its confirmed company until the
@@ -94,6 +95,7 @@ export const persistSelectedCompany =
       getSelectedCompanyStorageKey(userId),
       JSON.stringify(selectedCompany),
     );
+    if (getState().transactionSync.isRunning) return;
 
     // A delayed write from another session must never update the active UI.
     if (!isCurrentCompanyRestoreContext(context, getState().auth.user?._id)) {
@@ -109,12 +111,14 @@ export const persistSelectedCompany =
       // Stop old company requests and discard their React Query results before
       // rendering the next company's workspace.
       await queryClient.cancelQueries();
+      if (getState().transactionSync.isRunning) return;
       if (!isCurrentContextGeneration(companyGeneration)) return;
       queryClient.clear();
       dispatch(resetAppMode());
     }
 
-    if (!isCurrentCompanyRestoreContext(context, getState().auth.user?._id)) return;
+    if (!isCurrentCompanyRestoreContext(context, getState().auth.user?._id) ||
+        getState().transactionSync.isRunning) return;
 
     dispatch(setSelectedCompany(selectedCompany));
     const { recordVerifiedCompany } = await import("@/store/authSlice");
@@ -164,6 +168,7 @@ export const clearPersistedSelectedCompany = (): AppThunk => async (
   dispatch,
   getState,
 ) => {
+  if (getState().transactionSync.isRunning) return;
   const userId = getState().auth.user?._id;
   if (userId) {
     await SecureStore.deleteItemAsync(getSelectedCompanyStorageKey(userId));

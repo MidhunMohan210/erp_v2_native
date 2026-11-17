@@ -351,7 +351,10 @@ export const persistAuth =
 // its request generation so a delayed old response cannot end a newer login.
 export const logoutAuth =
   (expectedGeneration?: number): AppThunk =>
-  async (dispatch) => {
+  async (dispatch, getState) => {
+    // A manual logout cannot close the SQLite connection during an upload.
+    if (expectedGeneration === undefined && getState().transactionSync.isRunning)
+      return;
     if (
       expectedGeneration !== undefined &&
       !isCurrentAuthGeneration(expectedGeneration)

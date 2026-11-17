@@ -28,7 +28,7 @@ function setup() {
   const products = new Map([
     ["product-1", { priceLevels: [{ priceLevel: "retail", priceRate: 70 }, { priceLevel: "wholesale", priceRate: 55 }] }],
   ]);
-  const row = { request_id: "request-1", updated_at: "2026-11-11T00:00:00.000Z",
+  const row = { request_id: "request-1", created_at: "2026-11-10T00:00:00.000Z", updated_at: "2026-11-11T00:00:00.000Z",
     voucher_status: "active", sync_status: "pending", server_id: null, server_voucher_number: null };
   const jobs = [{ id: "job-1", voucher_type: "sale_order", operation: "create", status: "pending", attempt_count: 0 }];
   const detail = { saleOrder: { _id: "local-1", items: [
@@ -37,6 +37,7 @@ function setup() {
   ] } };
   let allowed = true;
   let preparedDraft;
+  let preparedOfflineCreatedAt;
   let saveFailure = false;
   const saveCalls = [];
   const service = load("../src/offline/vouchers/offlineSaleOrderEdit.service.ts", {
@@ -55,8 +56,9 @@ function setup() {
       productReads.push({ companyId, productId });
       return products.get(productId) ?? null;
     } },
-    "@/offline/vouchers/offlineSaleOrderCreate.service": { prepareOfflineSaleOrderAttempt: (_userId, _companyId, draft, localId, outboxId) => {
+    "@/offline/vouchers/offlineSaleOrderCreate.service": { prepareOfflineSaleOrderAttempt: (_userId, _companyId, draft, localId, outboxId, offlineCreatedAt) => {
       preparedDraft = draft;
+      preparedOfflineCreatedAt = offlineCreatedAt;
       return { localId, outboxId, userId: "user-A", companyId: "company-A", voucherType: "sale_order",
         requestId: draft.requestId, voucherDate: draft.transactionDate, amount: 140,
         payloadJson: JSON.stringify({ request_id: draft.requestId, cmp_id: "company-A",
@@ -77,6 +79,7 @@ function setup() {
   });
   return { service, row, jobs, products, productReads, detail,
     setAllowed: (value) => { allowed = value; }, getPreparedDraft: () => preparedDraft,
+    getPreparedOfflineCreatedAt: () => preparedOfflineCreatedAt,
     setSaveFailure: (value) => { saveFailure = value; }, saveCalls };
 }
 
@@ -86,6 +89,7 @@ test("offline edit loads saved rates and company-scoped current Product pricing"
   assert.equal(result.requestId, "request-1");
   assert.equal(result.outboxId, "job-1");
   assert.equal(result.expectedUpdatedAt, env.row.updated_at);
+  assert.equal(result.offlineCreatedAt, env.row.created_at);
   assert.equal(result.saleOrder.items[0].rate, 100);
   assert.equal(result.saleOrder.items[0].priceLevels[1].priceRate, 55);
   assert.equal(result.saleOrder.items[1].rate, 40);
@@ -113,6 +117,7 @@ test("edit preparation preserves original IDs and excludes local item IDs and pr
   assert.equal(input.outboxId, "job-1");
   assert.equal(input.requestId, "request-1");
   assert.equal(input.expectedUpdatedAt, edit.expectedUpdatedAt);
+  assert.equal(env.getPreparedOfflineCreatedAt(), env.row.created_at);
   assert.equal(env.getPreparedDraft().items[0]._id, undefined);
   assert.equal(env.getPreparedDraft().additionalCharges[0]._id, "charge-1");
   assert.equal("priceLevels" in JSON.parse(input.payloadJson).items[0], false);

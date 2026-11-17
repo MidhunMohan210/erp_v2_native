@@ -163,6 +163,8 @@ type CreateSaleOrderAdditionalChargePayload = {
 
 export type CreateSaleOrderPayload = {
   request_id?: string;
+  creation_source?: "online" | "offline";
+  offline_created_at?: string;
   cmp_id: string;
   cmpId: string;
   transactionDate: string;
@@ -214,6 +216,11 @@ export type CreateSaleOrderPayload = {
 export type CreatedSaleOrder = {
   _id: string;
   voucher_number?: string;
+  request_id?: string;
+  cmp_id?: string;
+  creation_source?: "online" | "offline";
+  offline_created_at?: string | null;
+  synced_at?: string | null;
 };
 
 export type CreateSaleOrderResponse = {
@@ -222,6 +229,21 @@ export type CreateSaleOrderResponse = {
   message?: string;
   data?: {
     saleOrder?: CreatedSaleOrder;
+  };
+};
+
+export type VerifySaleOrderResponse = {
+  success: boolean;
+  data?: {
+    outcome: "match" | "not_found" | "conflict" | "unverifiable";
+    exists: boolean;
+    transaction_type: string;
+    request_id?: string;
+    id?: string;
+    voucher_number?: string;
+    creation_source?: "online" | "offline";
+    offline_created_at?: string | null;
+    synced_at?: string | null;
   };
 };
 
@@ -354,6 +376,24 @@ export function buildCreateSaleOrderPayload({
 }
 
 export const saleOrderService = {
+  async verifySaleOrderForSync(
+    requestId: string,
+    payload: CreateSaleOrderPayload,
+  ): Promise<{ status: number; body: VerifySaleOrderResponse }> {
+    const response = await api.post<VerifySaleOrderResponse>(
+      `/api/sale-orders/by-request-id/${encodeURIComponent(requestId)}/verify`,
+      { cmp_id: payload.cmp_id, payload },
+    );
+    return { status: response.status, body: response.data };
+  },
+
+  async createSaleOrderForSync(
+    payload: CreateSaleOrderPayload,
+  ): Promise<{ status: number; body: CreateSaleOrderResponse }> {
+    const response = await api.post<CreateSaleOrderResponse>("/api/sale-orders", payload);
+    return { status: response.status, body: response.data };
+  },
+
   async createSaleOrder(
     payload: CreateSaleOrderPayload,
   ): Promise<CreateSaleOrderResponse> {

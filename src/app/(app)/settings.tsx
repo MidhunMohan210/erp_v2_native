@@ -1,7 +1,7 @@
 import { Alert, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Boxes, DatabaseBackup, Keyboard, Printer, PlugZap, TestTube2 } from "lucide-react-native";
+import { Boxes, DatabaseBackup, Keyboard, Printer, PlugZap, RefreshCw, TestTube2 } from "lucide-react-native";
 import { SettingsNavRow } from "@/components/vouchers/VoucherUi";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { useAppSelector } from "@/store/hooks";
@@ -72,6 +72,13 @@ export default function SettingsScreen() {
             icon={DatabaseBackup}
             iconColor="#134074"
             onPress={() => router.push("/settings-offline-data")}
+          />
+          <SettingsNavRow
+            title="Transaction Sync"
+            description="View locally saved transaction status"
+            icon={RefreshCw}
+            iconColor="#134074"
+            onPress={() => router.push("/transaction-sync")}
           />
           {__DEV__ ? (
             <>

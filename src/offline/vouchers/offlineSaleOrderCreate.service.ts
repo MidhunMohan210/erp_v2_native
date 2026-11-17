@@ -5,6 +5,7 @@ import {
 } from "@/offline/vouchers/offlineVoucherRepository";
 import { buildCreateSaleOrderPayload } from "@/services/saleOrder.service";
 import type { VoucherDraftState } from "@/store/voucherDraftSlice";
+import { calculateSaleOrderChargesPreview } from "@/utils/saleOrderFinancial";
 import type { SQLiteDatabase } from "expo-sqlite";
 
 export type OfflineSaleOrderAttempt = QueueOfflineVoucherInput;
@@ -26,6 +27,7 @@ export function prepareOfflineSaleOrderAttempt(
   draft: VoucherDraftState,
   localId: string,
   outboxId: string,
+  offlineCreatedAt = new Date().toISOString(),
 ): OfflineSaleOrderAttempt {
   requireSelection(draft, companyId);
   if (!userId.trim()) throw new Error("Sign in before saving a Sale Order offline.");
@@ -35,6 +37,10 @@ export function prepareOfflineSaleOrderAttempt(
   if (!series || !party || !requestId) {
     throw new Error("Complete the Sale Order before saving it offline.");
   }
+  // Recalculate at the save boundary so the frozen payload uses the offline preview rules.
+  const chargeCalculation = calculateSaleOrderChargesPreview(
+    draft.additionalCharges, draft.taxType, draft.itemTotals.itemTotal, true,
+  );
   const payload = buildCreateSaleOrderPayload({
     companyId,
     requestId,
@@ -46,9 +52,12 @@ export function prepareOfflineSaleOrderAttempt(
     despatchDetails: draft.despatchDetails,
     items: draft.items,
     itemTotals: draft.itemTotals,
-    additionalCharges: draft.additionalCharges,
-    additionalChargeTotals: draft.additionalChargeTotals,
+    additionalCharges: chargeCalculation.charges,
+    additionalChargeTotals: chargeCalculation.totals,
   });
+  // The backend selects frozen tax calculation only for an offline Create body.
+  payload.creation_source = "offline";
+  payload.offline_created_at = offlineCreatedAt;
   // The snapshot is for a future offline list/detail screen. It retains the
   // exact prices, quantities, discounts, taxes, and totals the user reviewed.
   const displaySnapshot = {
@@ -60,14 +69,14 @@ export function prepareOfflineSaleOrderAttempt(
     taxType: draft.taxType,
     items: draft.items,
     itemTotals: draft.itemTotals,
-    additionalCharges: draft.additionalCharges,
-    additionalChargeTotals: draft.additionalChargeTotals,
+    additionalCharges: chargeCalculation.charges,
+    additionalChargeTotals: chargeCalculation.totals,
     despatchDetails: draft.despatchDetails,
   };
   return {
     localId, outboxId, userId, companyId, voucherType: "sale_order",
     requestId, voucherDate: draft.transactionDate,
-    amount: draft.additionalChargeTotals.finalAmount,
+    amount: chargeCalculation.totals.finalAmount,
     payloadJson: JSON.stringify(payload),
     displaySnapshotJson: JSON.stringify(displaySnapshot),
   };

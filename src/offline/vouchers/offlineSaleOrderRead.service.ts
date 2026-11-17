@@ -12,6 +12,8 @@ type OfflineListRow = {
   amount: number;
   display_snapshot_json: string;
   voucher_status: string;
+  sync_status: string;
+  server_voucher_number: string | null;
 };
 
 type OfflineDetailRow = OfflineListRow & {
@@ -57,18 +59,28 @@ function parseSnapshot(json: string): DisplaySnapshot {
   throw new Error("The saved Sale Order snapshot is invalid.");
 }
 
+export function getOfflineSaleOrderSyncLabel(syncStatus: string, voucherStatus: string): string {
+  if (voucherStatus === "cancelled") return "cancelled";
+  if (syncStatus === "synced") return "Synced";
+  if (syncStatus === "manual_review") return "Needs Attention";
+  if (syncStatus === "failed") return "Failed";
+  if (syncStatus === "syncing" || syncStatus === "uncertain") return "Uncertain";
+  return "Pending Sync";
+}
+
 function mapListRow(row: OfflineListRow): VoucherListItem {
   const snapshot = parseSnapshot(row.display_snapshot_json);
   return {
     _id: row.local_id,
     voucher_type: "saleOrder",
     date: row.voucher_date,
-    voucher_number: "Number Pending",
+    voucher_number: row.sync_status === "synced" && row.server_voucher_number
+      ? row.server_voucher_number : "Number Pending",
     local_reference: getOfflineLocalReference(row.local_id),
     is_offline_local: true,
     party_name: snapshot.party?.name ?? "Customer",
     amount: row.amount,
-    status: row.voucher_status === "cancelled" ? "cancelled" : "Pending Sync",
+    status: getOfflineSaleOrderSyncLabel(row.sync_status, row.voucher_status),
   };
 }
 
@@ -96,7 +108,8 @@ export async function listOfflineSaleOrders(
     );
     const count = Number(countRow?.count ?? 0);
     const rows = await database.getAllAsync<OfflineListRow>(
-      `SELECT local_id, voucher_date, amount, display_snapshot_json, voucher_status
+      `SELECT local_id, voucher_date, amount, display_snapshot_json, voucher_status,
+         sync_status, server_voucher_number
        FROM offline_vouchers WHERE ${filter}
        ORDER BY voucher_date DESC, created_at DESC, local_id DESC
        LIMIT ? OFFSET ?`,
@@ -155,7 +168,8 @@ export async function getOfflineSaleOrderDetail(
       price_level_id: payload.selectedPriceLevel?._id ?? null,
       price_level_name: payload.selectedPriceLevel?.name ?? null,
       voucher_type: "saleOrder",
-      voucher_number: "Number Pending",
+      voucher_number: row.sync_status === "synced" && row.server_voucher_number
+        ? row.server_voucher_number : "Number Pending",
       date: row.voucher_date,
       status: row.voucher_status === "cancelled" ? "cancelled" : "open",
       tax_type: payload.tax_type,

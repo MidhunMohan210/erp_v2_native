@@ -54,6 +54,7 @@ export default function Header() {
   );
   const isCompanyLoading = useAppSelector((state) => state.company.isLoading);
   const appMode = useAppSelector((state) => state.appMode);
+  const isTransactionSyncRunning = useAppSelector((state) => state.transactionSync.isRunning);
   const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
   // Show the saved mode only for this user and company. During a switch, the
   // previous context may still be in Redux briefly, so display Online instead.
@@ -107,6 +108,10 @@ export default function Header() {
   }, [companiesQuery.data, dispatch, isCompanyLoading, selectedCompany]);
 
   const handleSelectCompany = async (company: Company) => {
+    if (isTransactionSyncRunning) {
+      toast.error("Wait for Transaction Sync to finish before switching company.");
+      return;
+    }
     if (isSwitchingCompany) {
       return;
     }
@@ -130,6 +135,10 @@ export default function Header() {
   };
 
   const handleLogout = async () => {
+    if (isTransactionSyncRunning) {
+      toast.error("Wait for Transaction Sync to finish before logging out.");
+      return;
+    }
     if (isLoggingOut) return;
     setIsLoggingOut(true);
     logoutSheetRef.current?.dismiss();
@@ -142,6 +151,10 @@ export default function Header() {
   };
 
   const handleModePress = async () => {
+    if (isTransactionSyncRunning) {
+      toast.error("Wait for Transaction Sync to finish before switching modes.");
+      return;
+    }
     const requestId = modeCheckRequest.current + 1;
     modeCheckRequest.current = requestId;
 
@@ -176,6 +189,11 @@ export default function Header() {
   };
 
   const handleConfirmModeSwitch = async () => {
+    if (isTransactionSyncRunning) {
+      toast.error("Wait for Transaction Sync to finish before switching modes.");
+      modeSheetRef.current?.dismiss();
+      return;
+    }
     if (!user || !selectedCompany) {
       setModeSheetState("missingContext");
       return;

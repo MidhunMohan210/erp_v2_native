@@ -18,6 +18,14 @@ function setup() {
   };
   const queries = [];
   const saved = [];
+  const financialSource = readFileSync(new URL("../src/utils/saleOrderFinancial.ts", import.meta.url), "utf8");
+  const financialCode = ts.transpileModule(financialSource, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  } }).outputText;
+  const financialModule = { exports: {} };
+  vm.runInNewContext(`(function(require, module, exports) { ${financialCode} })`)(
+    require, financialModule, financialModule.exports,
+  );
   const db = { getFirstAsync: async (sql, companyId, id) => {
     queries.push({ sql, companyId, id });
     const table = Object.keys(available).find((name) => sql.includes(`FROM ${name} `));
@@ -37,6 +45,7 @@ function setup() {
       additionalCharges: input.additionalCharges,
       finalAmount: input.additionalChargeTotals.finalAmount,
     }) },
+    "@/utils/saleOrderFinancial": financialModule.exports,
   };
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
@@ -60,8 +69,9 @@ function draft() {
     taxType: "igst", selectedPriceLevel: { _id: "level-1", name: "Retail" },
     items: [{ id: "product-1", name: "Product", rate: 120, billedQty: 4,
       discountAmount: 10, igstAmount: 15, priceLevelId: "level-1" }],
-    itemTotals: { totalDiscount: 10, totalTaxAmount: 15 },
-    additionalCharges: [{ additionalChargeId: "charge-1", option: "Delivery", finalValue: 5 }],
+    itemTotals: { totalDiscount: 10, totalTaxAmount: 15, itemTotal: 485 },
+    additionalCharges: [{ additionalChargeId: "charge-1", option: "Delivery", value: "5",
+      action: "add", igst: 0, cgst: 0, sgst: 0, cess: 0, addlCess: 0, stateCess: 0, finalValue: 5 }],
     additionalChargeTotals: { finalAmount: 490 }, despatchDetails: { vehicleNo: "AB123" },
   };
 }
@@ -77,6 +87,8 @@ test("freezes backend payload and display prices, taxes, discounts and totals", 
   assert.equal(env.saved[0], attempt);
   assert.equal(attempt.requestId, "request-1");
   assert.equal(JSON.parse(attempt.payloadJson).items[0].rate, 120);
+  assert.equal(JSON.parse(attempt.payloadJson).creation_source, "offline");
+  assert.equal(Number.isNaN(Date.parse(JSON.parse(attempt.payloadJson).offline_created_at)), false);
   const snapshot = JSON.parse(attempt.displaySnapshotJson);
   assert.equal(snapshot.voucherNumber, "Number Pending");
   assert.equal(snapshot.items[0].discountAmount, 10);
@@ -84,6 +96,23 @@ test("freezes backend payload and display prices, taxes, discounts and totals", 
   assert.equal(snapshot.additionalChargeTotals.finalAmount, 490);
   assert.equal(env.queries.length, 6);
   assert.equal(env.queries.some(({ sql }) => /stock|quantity/i.test(sql)), false);
+});
+
+test("offline save recalculates charge cess into both payload and display snapshot", () => {
+  const env = setup();
+  const input = draft();
+  input.additionalCharges[0] = { ...input.additionalCharges[0], igst: 5,
+    cess: 1, addlCess: 2, stateCess: 3, value: "10" };
+  const attempt = env.prepareOfflineSaleOrderAttempt("user-A", "company-A", input, localId, outboxId);
+  const payload = JSON.parse(attempt.payloadJson);
+  const snapshot = JSON.parse(attempt.displaySnapshotJson);
+  assert.equal(payload.additionalCharges[0].igstAmount, 0.5);
+  assert.equal(payload.additionalCharges[0].cessAmount, 0.1);
+  assert.equal(payload.additionalCharges[0].addlCessAmount, 0.2);
+  assert.equal(payload.additionalCharges[0].stateCessAmount, 0.3);
+  assert.equal(payload.finalAmount, 496.1);
+  assert.equal(snapshot.additionalChargeTotals.finalAmount, payload.finalAmount);
+  assert.equal(attempt.amount, payload.finalAmount);
 });
 
 test("missing or cross-company masters prevent a save", async () => {

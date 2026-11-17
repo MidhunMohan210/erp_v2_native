@@ -104,9 +104,13 @@ function makeEnvironment(now = Date.now()) {
   });
   let authState = auth.default(undefined, { type: "init" });
   let appModeState = { mode: "online", userId: "", companyId: "" };
+  let syncRunning = false;
   const actions = [];
   let selectedCompany = null;
-  const getState = () => ({ auth: authState, company: { selectedCompany }, appMode: appModeState });
+  const getState = () => ({
+    auth: authState, company: { selectedCompany }, appMode: appModeState,
+    transactionSync: { isRunning: syncRunning },
+  });
   const dispatch = (value) => {
     if (typeof value === "function") return value(dispatch, getState);
     actions.push(value.type);
@@ -120,6 +124,7 @@ function makeEnvironment(now = Date.now()) {
     auth, authorization, generation, stored, database, actions, dispatch, getState, user, modes, clock,
     setMastersReady: (value) => { mastersReady = value; },
     setActiveMode: (value) => { appModeState = value; },
+    setSyncRunning: (value) => { syncRunning = value; },
     setCompanies: (value) => { companies = value; },
     fetchCalls: () => fetchCalls,
     setOnSet: (callback) => { onSet = callback; },
@@ -321,6 +326,18 @@ test("online login, verified restoration, user switch, and logout still work", a
   await env.dispatch(env.auth.logoutAuth());
   assert.equal(env.getState().auth.isAuthenticated, false);
   assert.equal(env.stored.has("token"), false);
+});
+
+test("manual logout waits for Transaction Sync, while auth failure can still end the session", async () => {
+  const env = makeEnvironment();
+  await env.dispatch(env.auth.persistAuth(env.user("A"), "token-A"));
+  env.setSyncRunning(true);
+  await env.dispatch(env.auth.logoutAuth());
+  assert.equal(env.getState().auth.isAuthenticated, true);
+  assert.equal(env.database.activeUser, "A");
+  const generation = env.generation.getCurrentAuthGeneration();
+  await env.dispatch(env.auth.logoutAuth(generation));
+  assert.equal(env.getState().auth.isAuthenticated, false);
 });
 
 async function saveOfflineSession(env, overrides = {}) {

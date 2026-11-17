@@ -37,6 +37,7 @@ import {
 import { useOfflineSaleOrderDetailQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
 import { cancelUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineVoucherRepository";
+import { getOfflineSaleOrderSyncLabel } from "@/offline/vouchers/offlineSaleOrderRead.service";
 import type { CancelOfflineSaleOrderInput } from "@/offline/vouchers/offlineVoucherRepository";
 import { saleOrderService } from "@/services/saleOrder.service";
 import { useAppSelector } from "@/store/hooks";
@@ -344,8 +345,12 @@ export default function SaleOrderDetailScreen() {
         <VoucherDetailHero
           voucherType="Sale order"
           voucherNumber={saleOrder.voucher_number}
-          status={isOffline && saleOrder.status !== "cancelled" ? "Pending Sync" : saleOrder.status}
-          statusTone={saleOrder.status === "cancelled" ? "cancelled" : isOffline || saleOrder.status === "converted" ? "warning" : "active"}
+          status={isOffline && offlineQuery.data
+            ? getOfflineSaleOrderSyncLabel(offlineQuery.data.syncStatus, saleOrder.status)
+            : saleOrder.status}
+          statusTone={saleOrder.status === "cancelled" ? "cancelled" :
+            isOffline && offlineQuery.data?.syncStatus === "synced" ? "active" :
+            isOffline || saleOrder.status === "converted" ? "warning" : "active"}
           amount={formatAmount(totals.final_amount)}
           date={formatDate(saleOrder.date)}
           customer={party.name || "No customer"}

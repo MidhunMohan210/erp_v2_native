@@ -29,9 +29,15 @@ function createEnvironment() {
   const migration = load("../src/offline/database/migrations/009_create_offline_vouchers.ts", {});
   const attemptMigration = load("../src/offline/database/migrations/010_track_outbox_attempts.ts", {});
   const cancellationMigration = load("../src/offline/database/migrations/011_add_voucher_cancellation.ts", {});
+  const syncedAtMigration = load("../src/offline/database/migrations/012_add_voucher_synced_at.ts", {});
+  const uncertainMigration = load("../src/offline/database/migrations/013_add_voucher_uncertain_status.ts", {});
+  const manualReviewMigration = load("../src/offline/database/migrations/014_add_voucher_manual_review.ts", {});
   const ready = migration.createOfflineVouchers.up({ execAsync: async (sql) => db.exec(sql) })
     .then(() => attemptMigration.trackOutboxAttempts.up({ execAsync: async (sql) => db.exec(sql) }))
-    .then(() => cancellationMigration.addVoucherCancellation.up({ execAsync: async (sql) => db.exec(sql) }));
+    .then(() => cancellationMigration.addVoucherCancellation.up({ execAsync: async (sql) => db.exec(sql) }))
+    .then(() => syncedAtMigration.addVoucherSyncedAt.up({ execAsync: async (sql) => db.exec(sql) }))
+    .then(() => uncertainMigration.addVoucherUncertainStatus.up({ execAsync: async (sql) => db.exec(sql) }))
+    .then(() => manualReviewMigration.addVoucherManualReview.up({ execAsync: async (sql) => db.exec(sql) }));
   const eligibility = load("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
   const service = load("../src/offline/vouchers/offlineSaleOrderRead.service.ts", {
     "@/offline/vouchers/offlineSaleOrderEligibility": eligibility,
@@ -187,6 +193,29 @@ test("cancelled Sale Orders remain in list history and show Cancelled in detail"
   assert.equal(detail.outboxId, null);
 });
 
+test("local lists and detail use saved sync state and official voucher number", async () => {
+  const env = createEnvironment(); await env.ready;
+  for (const id of ["pending", "synced", "uncertain", "review", "failed"]) {
+    insert(env.db, id, "user-A", "company-A", "2026-11-11");
+  }
+  for (const [id, state] of [["synced", "synced"], ["uncertain", "uncertain"],
+    ["review", "manual_review"], ["failed", "failed"]]) {
+    env.db.prepare("UPDATE offline_vouchers SET sync_status = ? WHERE local_id = ?").run(state, id);
+  }
+  env.db.prepare("UPDATE offline_vouchers SET server_id = ?, server_voucher_number = ? WHERE local_id = ?")
+    .run("server-1", "SO-42", "synced");
+  const rows = await env.service.listOfflineSaleOrders("user-A", "company-A", "2026-11-11", "2026-11-11");
+  const byId = Object.fromEntries(rows.vouchers.map((row) => [row._id, row]));
+  assert.equal(byId.pending.status, "Pending Sync");
+  assert.equal(byId.synced.status, "Synced");
+  assert.equal(byId.synced.voucher_number, "SO-42");
+  assert.equal(byId.uncertain.status, "Uncertain");
+  assert.equal(byId.review.status, "Needs Attention");
+  assert.equal(byId.failed.status, "Failed");
+  assert.equal((await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "synced"))
+    .saleOrder.voucher_number, "SO-42");
+});
+
 test("a fresh local Detail read shows updated payload and snapshot values", async () => {
   const env = createEnvironment(); await env.ready;
   insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
@@ -242,11 +271,11 @@ test("local history surfaces use Cancelled status without enabling Offline Print
   const daybook = readFileSync(new URL("../src/app/daybook.tsx", import.meta.url), "utf8");
   const list = readFileSync(new URL("../src/app/voucher-list.tsx", import.meta.url), "utf8");
   const today = readFileSync(new URL("../src/components/home/TodayTransactions.tsx", import.meta.url), "utf8");
-  assert.match(detail, /saleOrder\.status !== "cancelled" \? "Pending Sync" : saleOrder\.status/);
+  assert.match(detail, /getOfflineSaleOrderSyncLabel\(offlineQuery\.data\.syncStatus, saleOrder\.status\)/);
   assert.match(detail, /disabled=\{isOffline\}/);
-  assert.match(daybook, /isCancelled \? "Cancelled" : "Pending Sync"/);
+  assert.match(daybook, /isCancelled \? "Cancelled" : item\.status/);
   assert.match(list, /item\.is_offline_local && item\.status === "cancelled" \? "Cancelled"/);
-  assert.match(today, /transaction\.status === "cancelled" \? "Cancelled" : "Pending Sync"/);
+  assert.match(today, /transaction\.status === "cancelled" \? "Cancelled" : transaction\.status/);
 });
 
 test("successful Offline Edit refreshes the local Detail query before return", () => {
