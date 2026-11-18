@@ -249,6 +249,7 @@ export async function getOfflineSaleOrderDetail(
         terms_of_pay: despatch.termsOfPay,
         terms_of_delivery: despatch.termsOfDelivery,
       },
+      narration: payload.narration ?? null,
       totals: {
         sub_total: payload.subTotal,
         total_discount: payload.totalDiscount,

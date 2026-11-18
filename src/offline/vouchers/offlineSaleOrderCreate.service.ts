@@ -50,6 +50,7 @@ export function prepareOfflineSaleOrderAttempt(
     taxType: draft.taxType,
     selectedPriceLevel: draft.selectedPriceLevel,
     despatchDetails: draft.despatchDetails,
+    narration: draft.narration,
     items: draft.items,
     itemTotals: draft.itemTotals,
     additionalCharges: chargeCalculation.charges,
@@ -72,6 +73,7 @@ export function prepareOfflineSaleOrderAttempt(
     additionalCharges: chargeCalculation.charges,
     additionalChargeTotals: chargeCalculation.totals,
     despatchDetails: draft.despatchDetails,
+    narration: draft.narration,
   };
   return {
     localId, outboxId, userId, companyId, voucherType: "sale_order",

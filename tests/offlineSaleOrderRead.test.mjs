@@ -63,6 +63,7 @@ function payload(requestId, companyId) {
   return {
     request_id: requestId, cmp_id: companyId, series_id: "series-1",
     selectedSeries: { seriesName: "SO" },
+    narration: "Deliver before noon",
     party: { _id: "party-1", partyName: "Original Customer", mobileNumber: "12345", gstNo: "GST1" },
     selectedPriceLevel: { _id: "level-1", name: "Retail" },
     tax_type: "igst",
@@ -137,6 +138,7 @@ test("detail maps saved payload and snapshot without a backend call", async () =
   assert.equal(result.saleOrder.additional_charges[0].final_value, 10);
   assert.equal(result.saleOrder.totals.final_amount, 352.2);
   assert.equal(result.saleOrder.despatch_details.vehicle_no, "TRUCK-1");
+  assert.equal(result.saleOrder.narration, "Deliver before noon");
   assert.equal(result.saleOrder.voucher_number, "Number Pending");
   assert.equal(result.localReference, "Local LOCAL-1");
 });

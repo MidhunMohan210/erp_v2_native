@@ -24,6 +24,7 @@ type BuildCreateSaleOrderPayloadInput = {
   taxType: SaleTaxType;
   selectedPriceLevel: PriceLevel | null;
   despatchDetails: SaleOrderDespatchDetails;
+  narration: string;
   items: SaleOrderItem[];
   itemTotals: SaleOrderItemTotals;
   additionalCharges: SaleOrderAdditionalCharge[];
@@ -181,6 +182,7 @@ export type CreateSaleOrderPayload = {
     name: string;
   } | null;
   despatchDetails: SaleOrderDespatchDetails;
+  narration?: string;
   items: CreateSaleOrderItemPayload[];
   additionalCharges: CreateSaleOrderAdditionalChargePayload[];
   subTotal: number;
@@ -276,6 +278,7 @@ export function buildCreateSaleOrderPayload({
   taxType,
   selectedPriceLevel,
   despatchDetails,
+  narration,
   items,
   itemTotals,
   additionalCharges,
@@ -305,6 +308,7 @@ export function buildCreateSaleOrderPayload({
         }
       : null,
     despatchDetails,
+    narration,
     items: items.map(buildSaleOrderItemPayload),
     additionalCharges: additionalCharges.map((charge) => ({
       additionalChargeId: charge.additionalChargeId,

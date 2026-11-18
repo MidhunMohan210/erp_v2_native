@@ -111,7 +111,7 @@ test("edit preparation preserves original IDs and excludes local item IDs and pr
   const edit = await env.service.getOfflineSaleOrderForEdit("user-A", "company-A", "local-1");
   const draft = { editingVoucherId: "local-1", requestId: "request-1", transactionDate: "2026-11-12",
     items: [{ id: "product-1", _id: "local-1-0", rate: 55, priceLevels: [{ priceLevel: "wholesale", priceRate: 55 }] }],
-    additionalCharges: [{ _id: "local-1-charge-0", additionalChargeId: "charge-1" }] };
+    additionalCharges: [{ _id: "local-1-charge-0", additionalChargeId: "charge-1" }], narration: "Updated note" };
   const input = env.service.prepareOfflineSaleOrderEditUpdate("user-A", "company-A", draft, edit);
   assert.equal(input.localId, "local-1");
   assert.equal(input.outboxId, "job-1");
@@ -120,6 +120,7 @@ test("edit preparation preserves original IDs and excludes local item IDs and pr
   assert.equal(env.getPreparedOfflineCreatedAt(), env.row.created_at);
   assert.equal(env.getPreparedDraft().items[0]._id, undefined);
   assert.equal(env.getPreparedDraft().additionalCharges[0]._id, "charge-1");
+  assert.equal(env.getPreparedDraft().narration, "Updated note");
   assert.equal("priceLevels" in JSON.parse(input.payloadJson).items[0], false);
   await assert.rejects(async () => env.service.prepareOfflineSaleOrderEditUpdate(
     "user-A", "company-A", { ...draft, requestId: "new-request" }, edit,
@@ -141,10 +142,11 @@ test("the existing edit reducer keeps saved rates and the offline request ID", a
     companyId: "company-A", saleOrder: {
       ...edit.saleOrder, date: "2026-11-11", series_id: "series-1", series_name: "SO",
       party_id: "party-1", party_snapshot: { name: "Customer" },
-      despatch_details: {}, additional_charges: [], tax_type: "igst",
+      despatch_details: {}, additional_charges: [], tax_type: "igst", narration: "Saved note",
     }, requestId: edit.requestId,
   }));
   assert.equal(state.requestId, "request-1");
+  assert.equal(state.narration, "Saved note");
   assert.equal(state.editingVoucherId, "local-1");
   assert.equal(state.items[0].rate, 100);
   assert.equal(state.items[0].priceLevels[1].priceRate, 55);

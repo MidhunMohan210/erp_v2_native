@@ -39,6 +39,7 @@ function setup() {
     "@/offline/vouchers/offlineVoucherRepository": { queueOfflineVoucherCreate: async (input) => { saved.push(input); } },
     "@/services/saleOrder.service": { buildCreateSaleOrderPayload: (input) => ({
       request_id: input.requestId, cmp_id: input.companyId,
+      narration: input.narration,
       series_id: input.selectedSeries._id, party: input.party,
       selectedPriceLevel: input.selectedPriceLevel,
       items: input.items.map((item) => ({ ...item, price_level_id: item.priceLevelId })),
@@ -65,7 +66,7 @@ function draft() {
     voucherType: "saleOrder", companyId: "company-A", requestId: "request-1",
     transactionDate: "2026-11-11",
     selectedSeries: { _id: "series-1", seriesName: "SO" },
-    selectedParty: { _id: "party-1", partyName: "Customer" },
+    selectedParty: { _id: "party-1", partyName: "Customer" }, narration: "Deliver before noon",
     taxType: "igst", selectedPriceLevel: { _id: "level-1", name: "Retail" },
     items: [{ id: "product-1", name: "Product", rate: 120, billedQty: 4,
       discountAmount: 10, igstAmount: 15, priceLevelId: "level-1" }],
@@ -87,10 +88,12 @@ test("freezes backend payload and display prices, taxes, discounts and totals", 
   assert.equal(env.saved[0], attempt);
   assert.equal(attempt.requestId, "request-1");
   assert.equal(JSON.parse(attempt.payloadJson).items[0].rate, 120);
+  assert.equal(JSON.parse(attempt.payloadJson).narration, "Deliver before noon");
   assert.equal(JSON.parse(attempt.payloadJson).creation_source, "offline");
   assert.equal(Number.isNaN(Date.parse(JSON.parse(attempt.payloadJson).offline_created_at)), false);
   const snapshot = JSON.parse(attempt.displaySnapshotJson);
   assert.equal(snapshot.voucherNumber, "Number Pending");
+  assert.equal(snapshot.narration, "Deliver before noon");
   assert.equal(snapshot.items[0].discountAmount, 10);
   assert.equal(snapshot.items[0].igstAmount, 15);
   assert.equal(snapshot.additionalChargeTotals.finalAmount, 490);

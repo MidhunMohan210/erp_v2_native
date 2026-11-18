@@ -680,6 +680,17 @@ export default function SaleOrderDetailScreen() {
             ))
           )}
         </VoucherDetailCard>
+        {saleOrder.narration?.trim() ? (
+          <VoucherDetailCard
+            title="Narration"
+            icon={<ReceiptText color="#7c3aed" size={19} />}
+            iconBackgroundClass="bg-violet-50"
+          >
+            <Text className="text-[12px] leading-5 text-slate-600">
+              {saleOrder.narration.trim()}
+            </Text>
+          </VoucherDetailCard>
+        ) : null}
       </ScrollView>
 
       <VoucherCancellationSheet

@@ -40,6 +40,7 @@ export type VoucherDraftState = {
   taxType: SaleTaxType;
   useFrozenChargeCess: boolean;
   despatchDetails: SaleOrderDespatchDetails;
+  narration: string;
   selectedPriceLevel: PriceLevel | null;
   items: SaleOrderItem[];
   itemTotals: SaleOrderItemTotals;
@@ -195,6 +196,7 @@ const initialState: VoucherDraftState = {
   taxType: "igst",
   useFrozenChargeCess: false,
   despatchDetails: emptyDespatchDetails,
+  narration: "",
   selectedPriceLevel: null,
   items: [],
   itemTotals: emptyItemTotals,
@@ -234,6 +236,7 @@ const voucherDraftSlice = createSlice({
       state.taxType = "igst";
       state.useFrozenChargeCess = false;
       state.despatchDetails = { ...emptyDespatchDetails };
+      state.narration = "";
       state.selectedPriceLevel = null;
       state.items = [];
       state.itemTotals = { ...emptyItemTotals };
@@ -288,6 +291,7 @@ const voucherDraftSlice = createSlice({
         termsOfDelivery:
           saleOrder.despatch_details.terms_of_delivery || "",
       };
+      state.narration = saleOrder.narration ?? "";
       state.selectedPriceLevel = saleOrder.price_level_id
         ? {
             _id: saleOrder.price_level_id,
@@ -403,6 +407,10 @@ const voucherDraftSlice = createSlice({
       if (!draftCanBeEdited(state)) return;
       state.despatchDetails = action.payload;
     },
+    setVoucherNarration: (state, action: PayloadAction<string>) => {
+      if (!draftCanBeEdited(state)) return;
+      state.narration = action.payload;
+    },
     setVoucherPriceLevel: (
       state,
       action: PayloadAction<PriceLevel | null>,
@@ -509,6 +517,7 @@ export const {
   setVoucherDate,
   setVoucherAdditionalCharges,
   setVoucherDespatchDetails,
+  setVoucherNarration,
   setVoucherItems,
   setVoucherOfflineCalculation,
   setVoucherParty,

@@ -51,6 +51,24 @@ test("an unavailable offline customer can be cleared without carrying its tax mo
   assert.equal(state.companyId, "company-a");
 });
 
+test("Narration stays in the same draft and resets for another company", () => {
+  const draft = loadModule("../src/store/voucherDraftSlice.ts", {
+    "@reduxjs/toolkit": require("@reduxjs/toolkit"),
+    "@/utils/saleOrder": { repriceSaleOrderItemForPriceLevel: (item) => item },
+    "@/utils/saleOrderFinancial": {
+      calculateSaleOrderItemsPreview: () => ({ items: [], totals: {} }),
+      calculateSaleOrderChargesPreview: () => ({ charges: [], totals: {} }),
+    },
+  });
+  const first = { voucherType: "saleOrder", companyId: "company-a", transactionDate: "2026-11-10", requestId: "request-a" };
+  let state = draft.default(undefined, draft.startVoucherDraft(first));
+  state = draft.default(state, draft.setVoucherNarration("Call before delivery"));
+  state = draft.default(state, draft.startVoucherDraft(first));
+  assert.equal(state.narration, "Call before delivery");
+  state = draft.default(state, draft.startVoucherDraft({ ...first, companyId: "company-b", requestId: "request-b" }));
+  assert.equal(state.narration, "");
+});
+
 test("offline customer repository filters downloaded type and re-reads by company and ID", async () => {
   const calls = [];
   const database = {

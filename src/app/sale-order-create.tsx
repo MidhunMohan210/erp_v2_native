@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
+import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
 import { BottomSheetModal } from "@gorhom/bottom-sheet";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
@@ -8,6 +8,7 @@ import { useNavigation, useRouter } from "expo-router";
 import { toast } from "sonner-native";
 
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { SaleNarrationSection } from "@/components/sale-create/SaleNarrationSection";
 import { getOfflineVoucherParty } from "@/offline/party/offlineVoucherParty.service";
 import {
   prepareOfflineSaleOrderAttempt,
@@ -64,6 +65,7 @@ import {
   setVoucherAdditionalCharges,
   setVoucherDate,
   setVoucherDespatchDetails,
+  setVoucherNarration,
   setVoucherItems,
   setVoucherOfflineCalculation,
   setVoucherParty,
@@ -115,6 +117,13 @@ export default function SaleOrderCreateScreen() {
   const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);//how you signed in.
   const appMode = useAppSelector((state) => state.appMode); //your saved choice.
   const voucherDraft = useAppSelector((state) => state.voucherDraft);
+  const formScrollViewRef = useRef<ScrollView>(null);
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  useEffect(() => {
+    const shown = Keyboard.addListener("keyboardDidShow", () => setIsKeyboardVisible(true));
+    const hidden = Keyboard.addListener("keyboardDidHide", () => setIsKeyboardVisible(false));
+    return () => { shown.remove(); hidden.remove(); };
+  }, []);
   const cmp_id = selectedCompany?._id ?? "";
   const masterMode = getSaleOrderMasterMode(appMode, userId, cmp_id, isOfflineSession);//the checked choice. 
   //The page verifies that appMode belongs to the current user and company. 
@@ -646,6 +655,7 @@ export default function SaleOrderCreateScreen() {
         taxType: voucherDraft.taxType,
         selectedPriceLevel: voucherDraft.selectedPriceLevel,
         despatchDetails: voucherDraft.despatchDetails,
+        narration: voucherDraft.narration,
         items: voucherDraft.items,
         itemTotals: voucherDraft.itemTotals,
         additionalCharges: voucherDraft.additionalCharges,
@@ -694,8 +704,9 @@ export default function SaleOrderCreateScreen() {
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
       <ScrollView
+        ref={formScrollViewRef}
         className="flex-1 px-4 pt-3"
-        contentContainerStyle={{ paddingBottom: 148 }}
+        contentContainerStyle={{ paddingBottom: isKeyboardVisible ? 250 : 148 }}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -776,6 +787,15 @@ export default function SaleOrderCreateScreen() {
             totals={voucherDraft.additionalChargeTotals}
             disabled={isDraftLocked || masterMode === "unavailable"}
             onSave={handleSaveAdditionalCharges}
+          />
+        </View>
+
+        <View className="mt-3">
+          <SaleNarrationSection
+            value={voucherDraft.narration}
+            disabled={!cmp_id || isDraftLocked || masterMode === "unavailable"}
+            onChangeText={(value) => dispatch(setVoucherNarration(value))}
+            onFocus={() => setTimeout(() => formScrollViewRef.current?.scrollToEnd({ animated: true }), 120)}
           />
         </View>
 
