@@ -198,3 +198,23 @@ it later. It never uploads that earlier order as a side effect. All outcomes
 invalidate local voucher, transaction-sync, and dashboard queries. A 400/422
 server rejection now preserves the server message with the Failed outbox row,
 so the Detail screen can show the actual reason during a later correction.
+
+## F-003.2: Correction reachability
+
+Failed-order correction uses the authenticated, company-scoped
+`GET /api/system/reachability?cmp_id=...` endpoint only to establish whether
+the backend can be reached. A `204` response is the only reachable result; no
+response body is read or cached. The native Axios client supplies the current
+authentication and each check has a five-second timeout. Concurrent checks for
+the same company share one in-flight request so a NetInfo update, navigation,
+and submit cannot start duplicate probes.
+
+The correction detail action checks this endpoint before navigation. While the
+existing correction form is open, NetInfo reports loss or return of internet
+connectivity: loss disables Save & Submit without changing the Redux draft,
+and restoration causes one fresh reachability check. The former 15-second
+polling query is removed. Save & Submit still repeats this reachability check
+and the existing authoritative customer validation before it can create a new
+request ID, SQLite revision, or outbox job. Authentication/company-access
+errors remain distinct from connectivity/backend failures; customer validation
+continues to use the actual server master endpoint rather than query cache.

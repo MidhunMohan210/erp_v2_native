@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
+import NetInfo, { type NetInfoState } from "@react-native-community/netinfo";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -87,6 +88,10 @@ type UpdateSaleOrderInput = {
   payload: CreateSaleOrderPayload;
 };
 
+function hasInternetConnection(state: NetInfoState): boolean {
+  return state.isConnected === true && state.isInternetReachable !== false;
+}
+
 export default function SaleOrderEditScreen() {
   const params = useLocalSearchParams<{ id?: string; local?: string; correct?: string }>();
   const router = useRouter();
@@ -117,6 +122,11 @@ export default function SaleOrderEditScreen() {
   const onlineEnabled = isCorrection ? masterMode === "online" : !isOffline && masterMode === "online";
   const [isOfflineSaving, setIsOfflineSaving] = useState(false);
   const [offlineSaveError, setOfflineSaveError] = useState("");
+  const [correctionNetworkOnline, setCorrectionNetworkOnline] = useState<boolean | null>(null);
+  const [correctionConnectivity, setCorrectionConnectivity] = useState<
+    "available" | "network" | "backend" | "access" | null
+  >(null);
+  const [isCheckingCorrectionConnectivity, setIsCheckingCorrectionConnectivity] = useState(false);
   const isOfflineSavingRef = useRef(false);
   const [isDespatchModalOpen, setIsDespatchModalOpen] = useState(false);
   const [isPartyModalOpen, setIsPartyModalOpen] = useState(false);
@@ -149,17 +159,36 @@ export default function SaleOrderEditScreen() {
     retry: false,
     staleTime: 0,
   });
-  const correctionConnectivityQuery = useQuery({
-    queryKey: ["sale-order-correction", "reachability", companyId],
-    queryFn: () => checkCorrectionBackendReachability(companyId),
-    enabled: isCorrection && Boolean(companyId),
-    retry: false,
-    staleTime: 0,
-    refetchInterval: 15_000,
-  });
-  const correctionConnectivity = correctionConnectivityQuery.data;
-  const correctionConnectionUnavailable = correctionConnectivity !== "available";
+  const correctionConnectionUnavailable = correctionNetworkOnline !== true ||
+    correctionConnectivity !== "available";
   const saleOrder = isCorrection ? correctionQuery.data?.saleOrder : isOffline ? offlineEditQuery.data?.saleOrder : saleOrderQuery.data;
+
+  useEffect(() => {
+    if (!isCorrection || !companyId) return;
+    let active = true;
+    const updateConnection = (networkState: NetInfoState) => {
+      const online = hasInternetConnection(networkState);
+      if (!active) return;
+      setCorrectionNetworkOnline(online);
+      if (!online) {
+        setCorrectionConnectivity("network");
+        setIsCheckingCorrectionConnectivity(false);
+        return;
+      }
+      setIsCheckingCorrectionConnectivity(true);
+      void checkCorrectionBackendReachability(companyId).then((state) => {
+        if (active) setCorrectionConnectivity(state);
+      }).finally(() => {
+        if (active) setIsCheckingCorrectionConnectivity(false);
+      });
+    };
+    void NetInfo.fetch().then(updateConnection);
+    const subscription = NetInfo.addEventListener(updateConnection);
+    return () => {
+      active = false;
+      subscription();
+    };
+  }, [companyId, isCorrection]);
 
   useEffect(() => {
     if (!saleOrder || !companyId || (!isCorrection && !isOffline && saleOrderQuery.isFetching)) return;
@@ -567,7 +596,9 @@ export default function SaleOrderEditScreen() {
         {isCorrection && correctionConnectionUnavailable ? (
           <View className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
             <Text className="text-[12px] font-semibold leading-5 text-amber-900">
-              {correctionConnectivity
+              {isCheckingCorrectionConnectivity || correctionNetworkOnline === null
+                ? "Checking internet connection..."
+                : correctionConnectivity
                 ? correctionReachabilityMessage(correctionConnectivity)
                 : "Checking internet connection..."}
             </Text>
@@ -666,7 +697,7 @@ export default function SaleOrderEditScreen() {
         }
         disabled={isUpdateDisabled || isOfflineSaving || (isCorrection && (
           masterMode !== "online" || correctionCustomerQuery.isFetching ||
-          correctionConnectionUnavailable || correctionConnectivityQuery.isFetching ||
+          correctionConnectionUnavailable || isCheckingCorrectionConnectivity ||
           correctionCustomerQuery.isError || correctionCustomerQuery.data?.isValid === false
         ))}
         onPress={handleUpdateSaleOrder}

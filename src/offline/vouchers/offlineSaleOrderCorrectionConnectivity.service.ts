@@ -1,11 +1,13 @@
 import { isAxiosError } from "axios";
 
-import { partyService } from "@/services/party.service";
+import api from "@/services/api";
 
 export type CorrectionBackendReachability = "available" | "network" | "backend" | "access";
 
 export const correctionConnectionMessage =
   "Internet connection required. Connect to the internet to correct this Sale Order.";
+
+const inFlightReachabilityChecks = new Map<string, Promise<CorrectionBackendReachability>>();
 
 /**
  * A small authenticated, company-scoped request used only as a correction
@@ -14,16 +16,28 @@ export const correctionConnectionMessage =
 export async function checkCorrectionBackendReachability(
   companyId: string,
 ): Promise<CorrectionBackendReachability> {
-  try {
-    await partyService.getParties({ page: 1, limit: 1, cmp_id: companyId });
-    return "available";
-  } catch (error) {
-    if (isAxiosError(error)) {
-      if (error.response?.status === 401 || error.response?.status === 403) return "access";
-      if (error.response) return "backend";
+  const existing = inFlightReachabilityChecks.get(companyId);
+  if (existing) return existing;
+  const check = (async () => {
+    try {
+      const response = await api.get("/api/system/reachability", {
+        params: { cmp_id: companyId },
+        timeout: 5_000,
+      });
+      // Axios intentionally represents a 204 with an empty response body.
+      return response.status === 204 ? "available" : "backend";
+    } catch (error) {
+      if (isAxiosError(error)) {
+        if (error.response?.status === 401 || error.response?.status === 403) return "access";
+        if (error.response) return "backend";
+      }
+      return "network";
+    } finally {
+      inFlightReachabilityChecks.delete(companyId);
     }
-    return "network";
-  }
+  })();
+  inFlightReachabilityChecks.set(companyId, check);
+  return check;
 }
 
 export function correctionReachabilityMessage(state: CorrectionBackendReachability): string {

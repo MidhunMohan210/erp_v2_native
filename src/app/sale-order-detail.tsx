@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
   Ban,
   Box,
@@ -97,6 +97,8 @@ export default function SaleOrderDetailScreen() {
   const offlineCancelInProgress = useRef(false);
   const correctionNavigationInProgress = useRef(false);
   const [isPrintFormatSheetVisible, setIsPrintFormatSheetVisible] =
+    useState(false);
+  const [isCheckingCorrectionReachability, setIsCheckingCorrectionReachability] =
     useState(false);
   const selectedCompany = useAppSelector(
     (state) => state.company.selectedCompany,
@@ -286,6 +288,7 @@ export default function SaleOrderDetailScreen() {
   const handleCorrectFailedSaleOrder = async () => {
     if (correctionNavigationInProgress.current || masterMode !== "online") return;
     correctionNavigationInProgress.current = true;
+    setIsCheckingCorrectionReachability(true);
     try {
       const state = await checkCorrectionBackendReachability(companyId);
       if (state !== "available") {
@@ -295,6 +298,7 @@ export default function SaleOrderDetailScreen() {
       router.push({ pathname: "/sale-order-edit", params: { id: saleOrderId, local: "1", correct: "1" } });
     } finally {
       correctionNavigationInProgress.current = false;
+      setIsCheckingCorrectionReachability(false);
     }
   };
   const handleCancelSaleOrder = async () => {
@@ -395,12 +399,18 @@ export default function SaleOrderDetailScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Edit and correct failed sale order"
-              disabled={masterMode !== "online" || offlineQuery.isFetching}
+              disabled={masterMode !== "online" || offlineQuery.isFetching || isCheckingCorrectionReachability}
               onPress={() => void handleCorrectFailedSaleOrder()}
               className={`flex-1 items-center justify-center rounded-2xl border border-[#134074] px-2 py-3 ${masterMode === "online" ? "bg-[#134074]" : "bg-[#134074] opacity-45"}`}
             >
-              <RotateCcw color="#ffffff" size={17} strokeWidth={2.2} />
-              <Text className="mt-1 text-center text-[11px] font-extrabold text-white">Edit & Correct</Text>
+              {isCheckingCorrectionReachability ? (
+                <ActivityIndicator color="#ffffff" size="small" />
+              ) : (
+                <RotateCcw color="#ffffff" size={17} strokeWidth={2.2} />
+              )}
+              <Text className="mt-1 text-center text-[11px] font-extrabold text-white">
+                {isCheckingCorrectionReachability ? "Checking connection..." : "Edit & Correct"}
+              </Text>
             </Pressable>
           ) : null}
           <Pressable

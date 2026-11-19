@@ -1234,16 +1234,26 @@ test("fresh correction customer validation blocks deleted and inactive customers
   );
 });
 
-test("correction reachability distinguishes network, backend, and access without touching SQLite", async () => {
+test("correction reachability uses the authenticated endpoint and distinguishes failures", async () => {
   let failure = null;
+  let requestCount = 0;
+  let lastRequest = null;
+  let releaseRequest = null;
   const connectivity = loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrectionConnectivity.service.ts", {
     axios: { isAxiosError: (error) => Boolean(error?.isAxiosError) },
-    "@/services/party.service": { partyService: { getParties: async () => {
+    "@/services/api": { default: { get: async (path, options) => {
+      requestCount += 1;
+      lastRequest = { path, options };
       if (failure) throw failure;
-      return { items: [], page: 1, hasMore: false };
+      if (releaseRequest) await new Promise((resolve) => { releaseRequest = resolve; });
+      return { status: 204 };
     } } },
   });
   assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "available");
+  assert.deepEqual(JSON.parse(JSON.stringify(lastRequest)), {
+    path: "/api/system/reachability",
+    options: { params: { cmp_id: "company-A" }, timeout: 5000 },
+  });
   failure = new Error("offline");
   assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "network");
   failure = { isAxiosError: true, response: { status: 503 } };
@@ -1251,4 +1261,14 @@ test("correction reachability distinguishes network, backend, and access without
   failure = { isAxiosError: true, response: { status: 401 } };
   assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "access");
   await assert.rejects(connectivity.requireCorrectionBackendReachability("company-A"), /session no longer has access/);
+  failure = { isAxiosError: true, response: { status: 403 } };
+  assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "access");
+
+  failure = null;
+  releaseRequest = () => undefined;
+  const first = connectivity.checkCorrectionBackendReachability("company-B");
+  const second = connectivity.checkCorrectionBackendReachability("company-B");
+  assert.equal(requestCount, 7);
+  releaseRequest();
+  assert.deepEqual(await Promise.all([first, second]), ["available", "available"]);
 });
