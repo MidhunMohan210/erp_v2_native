@@ -39,6 +39,10 @@ import { useOfflineSaleOrderDetailQuery } from "@/hooks/queries/offlineSaleOrder
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
 import { cancelUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineVoucherRepository";
 import { getOfflineSaleOrderSyncLabel } from "@/offline/vouchers/offlineSaleOrderRead.service";
+import {
+  checkCorrectionBackendReachability,
+  correctionReachabilityMessage,
+} from "@/offline/vouchers/offlineSaleOrderCorrectionConnectivity.service";
 import type { CancelOfflineSaleOrderInput } from "@/offline/vouchers/offlineVoucherRepository";
 import { saleOrderService } from "@/services/saleOrder.service";
 import { useAppSelector } from "@/store/hooks";
@@ -91,6 +95,7 @@ export default function SaleOrderDetailScreen() {
   const insets = useSafeAreaInsets();
   const cancellationSheetRef = useRef<BottomSheetModal>(null);
   const offlineCancelInProgress = useRef(false);
+  const correctionNavigationInProgress = useRef(false);
   const [isPrintFormatSheetVisible, setIsPrintFormatSheetVisible] =
     useState(false);
   const selectedCompany = useAppSelector(
@@ -278,6 +283,20 @@ export default function SaleOrderDetailScreen() {
     }
     router.push({ pathname: "/sale-order-edit", params: { id: saleOrder._id } });
   };
+  const handleCorrectFailedSaleOrder = async () => {
+    if (correctionNavigationInProgress.current || masterMode !== "online") return;
+    correctionNavigationInProgress.current = true;
+    try {
+      const state = await checkCorrectionBackendReachability(companyId);
+      if (state !== "available") {
+        toast.error(correctionReachabilityMessage(state));
+        return;
+      }
+      router.push({ pathname: "/sale-order-edit", params: { id: saleOrderId, local: "1", correct: "1" } });
+    } finally {
+      correctionNavigationInProgress.current = false;
+    }
+  };
   const handleCancelSaleOrder = async () => {
     if (isOffline) {
       if (offlineCancelInProgress.current) return;
@@ -377,7 +396,7 @@ export default function SaleOrderDetailScreen() {
               accessibilityRole="button"
               accessibilityLabel="Edit and correct failed sale order"
               disabled={masterMode !== "online" || offlineQuery.isFetching}
-              onPress={() => router.push({ pathname: "/sale-order-edit", params: { id: saleOrderId, local: "1", correct: "1" } })}
+              onPress={() => void handleCorrectFailedSaleOrder()}
               className={`flex-1 items-center justify-center rounded-2xl border border-[#134074] px-2 py-3 ${masterMode === "online" ? "bg-[#134074]" : "bg-[#134074] opacity-45"}`}
             >
               <RotateCcw color="#ffffff" size={17} strokeWidth={2.2} />

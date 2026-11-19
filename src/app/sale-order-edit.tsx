@@ -28,6 +28,15 @@ import {
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
 import { getOfflineSaleOrderForEdit, saveOfflineSaleOrderEdit } from "@/offline/vouchers/offlineSaleOrderEdit.service";
 import { correctFailedOfflineSaleOrder, getFailedOfflineSaleOrderForCorrection } from "@/offline/vouchers/offlineSaleOrderCorrection.service";
+import {
+  checkCorrectionCustomer,
+  validateCorrectionCustomerBeforeSubmit,
+} from "@/offline/vouchers/offlineSaleOrderCorrectionValidation.service";
+import {
+  checkCorrectionBackendReachability,
+  correctionReachabilityMessage,
+  requireCorrectionBackendReachability,
+} from "@/offline/vouchers/offlineSaleOrderCorrectionConnectivity.service";
 import { syncPendingSaleOrders } from "@/offline/vouchers/offlineSaleOrderSync.service";
 import {
   buildCreateSaleOrderPayload,
@@ -133,6 +142,23 @@ export default function SaleOrderEditScreen() {
     enabled: isCorrection && masterMode === "online" && Boolean(userId && companyId && saleOrderId),
     refetchOnMount: "always",
   });
+  const correctionCustomerQuery = useQuery({
+    queryKey: ["sale-order-correction", "customer", companyId, voucherDraft.selectedParty?._id ?? ""],
+    queryFn: () => checkCorrectionCustomer(companyId, voucherDraft.selectedParty?._id ?? ""),
+    enabled: isCorrection && Boolean(companyId && voucherDraft.selectedParty?._id),
+    retry: false,
+    staleTime: 0,
+  });
+  const correctionConnectivityQuery = useQuery({
+    queryKey: ["sale-order-correction", "reachability", companyId],
+    queryFn: () => checkCorrectionBackendReachability(companyId),
+    enabled: isCorrection && Boolean(companyId),
+    retry: false,
+    staleTime: 0,
+    refetchInterval: 15_000,
+  });
+  const correctionConnectivity = correctionConnectivityQuery.data;
+  const correctionConnectionUnavailable = correctionConnectivity !== "available";
   const saleOrder = isCorrection ? correctionQuery.data?.saleOrder : isOffline ? offlineEditQuery.data?.saleOrder : saleOrderQuery.data;
 
   useEffect(() => {
@@ -280,6 +306,9 @@ export default function SaleOrderEditScreen() {
       setOfflineSaveError("");
       void (async () => {
         try {
+          await requireCorrectionBackendReachability(companyId);
+          // Always validate again at submit time; the query result may be stale.
+          await validateCorrectionCustomerBeforeSubmit(companyId, voucherDraft);
           const correction = await correctFailedOfflineSaleOrder(userId, companyId, saleOrderId, voucherDraft);
           if (correction.status === "synced") toast.success("The original Sale Order was already synced.");
           else if (correction.status === "manual_review") toast.error("This Sale Order needs manual review.");
@@ -535,6 +564,15 @@ export default function SaleOrderEditScreen() {
             </Text>
           </View>
         ) : null}
+        {isCorrection && correctionConnectionUnavailable ? (
+          <View className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+            <Text className="text-[12px] font-semibold leading-5 text-amber-900">
+              {correctionConnectivity
+                ? correctionReachabilityMessage(correctionConnectivity)
+                : "Checking internet connection..."}
+            </Text>
+          </View>
+        ) : null}
 
         <View className="mt-4">
           <VoucherPartySelector
@@ -542,6 +580,23 @@ export default function SaleOrderEditScreen() {
             onPress={() => setIsPartyModalOpen(true)}
           />
         </View>
+        {isCorrection && correctionCustomerQuery.isFetching ? (
+          <Text className="mt-2 text-[12px] text-slate-500">Checking selected customer...</Text>
+        ) : null}
+        {isCorrection && correctionCustomerQuery.data?.isValid === false ? (
+          <View className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2">
+            <Text className="text-[12px] font-semibold leading-5 text-rose-800">
+              {correctionCustomerQuery.data.message}
+            </Text>
+          </View>
+        ) : null}
+        {isCorrection && correctionCustomerQuery.isError ? (
+          <View className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+            <Text className="text-[12px] font-semibold leading-5 text-amber-900">
+              We couldn't validate this customer. Check your internet connection and try again.
+            </Text>
+          </View>
+        ) : null}
 
         <View className="mt-4">
           <DespatchDetailsSection
@@ -609,7 +664,11 @@ export default function SaleOrderEditScreen() {
               ? getUpdateErrorMessage(updateSaleOrderMutation.error)
               : ""
         }
-        disabled={isUpdateDisabled || isOfflineSaving || (isCorrection && masterMode !== "online")}
+        disabled={isUpdateDisabled || isOfflineSaving || (isCorrection && (
+          masterMode !== "online" || correctionCustomerQuery.isFetching ||
+          correctionConnectionUnavailable || correctionConnectivityQuery.isFetching ||
+          correctionCustomerQuery.isError || correctionCustomerQuery.data?.isValid === false
+        ))}
         onPress={handleUpdateSaleOrder}
       />
 

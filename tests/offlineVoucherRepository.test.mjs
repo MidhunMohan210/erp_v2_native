@@ -1193,3 +1193,62 @@ test("sync rows expose a safe stored rejection message and retain the legacy fal
   assert.equal(legacyRow?.failureReason, null);
   assert.equal(legacyRow?.reason, "Server rejected this order. Review its details.");
 });
+
+test("fresh correction customer validation blocks deleted and inactive customers", async () => {
+  let partyResponse = { _id: "party-1", cmp_id: "company-A" };
+  let partyError = null;
+  const validation = loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrectionValidation.service.ts", {
+    axios: { isAxiosError: (error) => Boolean(error?.isAxiosError) },
+    "@/services/party.service": { partyService: { getPartyById: async () => {
+      if (partyError) throw partyError;
+      return partyResponse;
+    } } },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(await validation.checkCorrectionCustomer("company-A", "party-1"))),
+    { isValid: true, message: null });
+  partyError = { isAxiosError: true, response: { status: 404 } };
+  assert.deepEqual(JSON.parse(JSON.stringify(await validation.checkCorrectionCustomer("company-A", "party-1"))),
+    { isValid: false, message: "This customer is no longer available. Please select another customer." });
+  partyError = null;
+  partyResponse = { _id: "party-1", cmp_id: "company-A", isActive: false };
+  await assert.rejects(
+    validation.validateCorrectionCustomerBeforeSubmit("company-A", { selectedParty: { _id: "party-1" } }),
+    /This customer is no longer available/,
+  );
+  const failed = await failedCorrectionFixture();
+  const revisionsBefore = failed.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count;
+  const jobsBefore = failed.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count;
+  await assert.rejects(
+    validation.validateCorrectionCustomerBeforeSubmit("company-A", { selectedParty: { _id: "party-1" } }),
+    /This customer is no longer available/,
+  );
+  assert.equal(failed.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, revisionsBefore);
+  assert.equal(failed.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, jobsBefore);
+  partyResponse = { _id: "party-1", cmp_id: "company-B" };
+  assert.deepEqual(JSON.parse(JSON.stringify(await validation.checkCorrectionCustomer("company-A", "party-1"))),
+    { isValid: false, message: "This customer is no longer available. Please select another customer." });
+  partyError = new Error("network");
+  await assert.rejects(
+    validation.validateCorrectionCustomerBeforeSubmit("company-A", { selectedParty: { _id: "party-1" } }),
+    /couldn't validate this customer/,
+  );
+});
+
+test("correction reachability distinguishes network, backend, and access without touching SQLite", async () => {
+  let failure = null;
+  const connectivity = loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrectionConnectivity.service.ts", {
+    axios: { isAxiosError: (error) => Boolean(error?.isAxiosError) },
+    "@/services/party.service": { partyService: { getParties: async () => {
+      if (failure) throw failure;
+      return { items: [], page: 1, hasMore: false };
+    } } },
+  });
+  assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "available");
+  failure = new Error("offline");
+  assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "network");
+  failure = { isAxiosError: true, response: { status: 503 } };
+  assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "backend");
+  failure = { isAxiosError: true, response: { status: 401 } };
+  assert.equal(await connectivity.checkCorrectionBackendReachability("company-A"), "access");
+  await assert.rejects(connectivity.requireCorrectionBackendReachability("company-A"), /session no longer has access/);
+});
