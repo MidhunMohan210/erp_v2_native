@@ -35,9 +35,16 @@ import {
 } from "@/offline/vouchers/offlineSaleOrderCorrectionValidation.service";
 import {
   checkCorrectionBackendReachability,
+  correctionConnectionMessage,
   correctionReachabilityMessage,
   requireCorrectionBackendReachability,
 } from "@/offline/vouchers/offlineSaleOrderCorrectionConnectivity.service";
+import {
+  correctionToastMessages,
+  getCorrectionSyncToast,
+} from "@/offline/vouchers/offlineSaleOrderCorrectionFeedback.service";
+import type { CorrectionToast } from "@/offline/vouchers/offlineSaleOrderCorrectionFeedback.service";
+import { getOfflineSaleOrderDetail } from "@/offline/vouchers/offlineSaleOrderRead.service";
 import { syncPendingSaleOrders } from "@/offline/vouchers/offlineSaleOrderSync.service";
 import {
   buildCreateSaleOrderPayload,
@@ -81,6 +88,16 @@ function getUpdateErrorMessage(error: unknown): string {
   return error instanceof Error
     ? error.message
     : "Failed to update sale order";
+}
+
+function getCorrectionErrorMessage(error: unknown): string {
+  const message = getUpdateErrorMessage(error);
+  if (message === correctionConnectionMessage ||
+      message.includes("couldn't validate this customer") ||
+      (isAxiosError(error) && (!error.response || error.response.status >= 500))) {
+    return correctionToastMessages.noConnection;
+  }
+  return message;
 }
 
 type UpdateSaleOrderInput = {
@@ -339,23 +356,37 @@ export default function SaleOrderEditScreen() {
           // Always validate again at submit time; the query result may be stale.
           await validateCorrectionCustomerBeforeSubmit(companyId, voucherDraft);
           const correction = await correctFailedOfflineSaleOrder(userId, companyId, saleOrderId, voucherDraft);
-          if (correction.status === "synced") toast.success("The original Sale Order was already synced.");
-          else if (correction.status === "manual_review") toast.error("This Sale Order needs manual review.");
-          else {
-            const sync = await syncPendingSaleOrders(userId, companyId, undefined, saleOrderId);
-            if (sync.reason === "fifo_pending") toast.success("Correction saved. It will be submitted through Sync All after earlier orders.");
-            else if (sync.status === "complete" && sync.syncedCount > 0) toast.success("Corrected Sale Order synced.");
-            else toast.success("Correction saved safely. Use Sync All to finish submission.");
+          let feedback: CorrectionToast;
+          if (correction.status === "synced") {
+            feedback = { type: "success" as const, message: correctionToastMessages.alreadySaved };
+          } else if (correction.status === "manual_review") {
+            feedback = { type: "error" as const, message: correctionToastMessages.unsafe };
+          } else {
+            await syncPendingSaleOrders(userId, companyId, undefined, saleOrderId);
+            // The upload response alone is not proof. Read the persisted local
+            // outcome before describing the result to the user.
+            let persistedSyncStatus: string | null = null;
+            try {
+              const savedOrder = await getOfflineSaleOrderDetail(
+                userId, companyId, saleOrderId, true,
+              );
+              persistedSyncStatus = savedOrder.syncStatus;
+            } catch {
+              // A failed local read must never turn an unknown result into success.
+            }
+            feedback = getCorrectionSyncToast(persistedSyncStatus);
           }
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ["offline-vouchers"] }),
             queryClient.invalidateQueries({ queryKey: ["transaction-sync"] }),
             invalidateTodayTransactions(queryClient, companyId),
           ]);
+          if (feedback.type === "success") toast.success(feedback.message);
+          else toast.error(feedback.message);
           dispatch(resetVoucherDraft());
           router.replace({ pathname: "/sale-order-detail", params: { id: saleOrderId, local: "1" } });
         } catch (error) {
-          const message = getUpdateErrorMessage(error);
+          const message = getCorrectionErrorMessage(error);
           setOfflineSaveError(message);
           toast.error(message);
         } finally {

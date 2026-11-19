@@ -1272,3 +1272,27 @@ test("correction reachability uses the authenticated endpoint and distinguishes 
   releaseRequest();
   assert.deepEqual(await Promise.all([first, second]), ["available", "available"]);
 });
+
+test("correction feedback only confirms the SQLite outcome", () => {
+  const feedback = loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrectionFeedback.service.ts", {});
+  assert.deepEqual(JSON.parse(JSON.stringify(feedback.getCorrectionSyncToast("synced"))), {
+    type: "success", message: "Sale Order saved on server.",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(feedback.getCorrectionSyncToast("pending"))), {
+    type: "success", message: "Changes saved. Your order is waiting to be sent.",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(feedback.getCorrectionSyncToast("failed"))), {
+    type: "error", message: "Order couldn't be saved. Please check the highlighted details.",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(feedback.getCorrectionSyncToast("uncertain"))), {
+    type: "error",
+    message: "We couldn't confirm whether your order was saved. Please check its status.",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(feedback.getCorrectionSyncToast("manual_review"))), {
+    type: "error", message: "We couldn't verify this order. Please contact support.",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(feedback.getCorrectionSyncToast(null))), {
+    type: "error",
+    message: "We couldn't confirm whether your order was saved. Please check its status.",
+  });
+});

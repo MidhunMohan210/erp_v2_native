@@ -772,7 +772,7 @@ export default function DaybookScreen() {
                     >
                       <Search color="#134074" size={16} strokeWidth={2.5} />
                       <Text className="ml-2 text-[12px] font-extrabold text-[#134074]">
-                        {isChecking ? "Checking status..." : "Check status"}
+                        {isChecking ? "Checking status..." : "Check Order Status"}
                       </Text>
                     </Pressable>
                   ) : null}

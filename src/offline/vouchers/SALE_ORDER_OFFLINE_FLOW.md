@@ -218,3 +218,20 @@ and the existing authoritative customer validation before it can create a new
 request ID, SQLite revision, or outbox job. Authentication/company-access
 errors remain distinct from connectivity/backend failures; customer validation
 continues to use the actual server master endpoint rather than query cache.
+
+## F-005 and F-006: Confirmed correction feedback
+
+After an immediate corrected-order sync attempt, the correction screen reads
+the scoped SQLite voucher again before it shows feedback. It displays a saved
+toast only when that read reports `synced`, which means the backend response
+was validated and the local Synced transition completed. A persisted `pending`
+status is described as queued because FIFO prevented immediate upload. A
+persisted `failed` status is a rejection, `manual_review` is unsafe to verify,
+and `uncertain`, `syncing`, or an unreadable local result is described as an
+unknown submission result. Thus a lost response after a server commit remains
+Uncertain until reconciliation authoritatively updates SQLite.
+
+The UI invalidates offline voucher, transaction-sync, and today-transaction
+queries only after this persisted-state read, before the toast and detail
+navigation. The user-facing Daybook status-check action is labelled **Check
+Order Status**; no reconciliation protocol or other button label changes.
