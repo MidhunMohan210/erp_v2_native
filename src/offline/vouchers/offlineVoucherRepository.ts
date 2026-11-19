@@ -56,6 +56,33 @@ export type SaleOrderSyncJob = {
   attemptCount: number;
 };
 
+export type FailedSaleOrderRevision = {
+  localId: string;
+  outboxId: string;
+  userId: string;
+  companyId: string;
+  requestId: string;
+  payloadJson: string;
+  displaySnapshotJson: string;
+  voucherDate: string;
+  amount: number;
+  originalOfflineCreatedAt: string;
+  expectedUpdatedAt: string;
+  revisionNumber: number;
+  attemptCount: number;
+};
+
+export type ActivateCorrectedSaleOrderRevisionInput = {
+  failedRevision: FailedSaleOrderRevision;
+  newOutboxId: string;
+  newRequestId: string;
+  originalOfflineCreatedAt: string;
+  payloadJson: string;
+  displaySnapshotJson: string;
+  voucherDate: string;
+  amount: number;
+};
+
 export type TransactionSyncSummary = {
   pending: number;
   synced: number;
@@ -71,6 +98,8 @@ export type SaleOrderSyncRow = {
   status: "pending" | "synced" | "uncertain" | "failed" | "manual_review" | "cancelled";
   voucherNumber: string | null;
   reason: string | null;
+  // A backend-provided, user-facing validation message. Raw response JSON is never exposed.
+  failureReason: string | null;
 };
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -105,6 +134,10 @@ function validateInput(input: QueueOfflineVoucherInput): void {
   // The immutable request body and indexed metadata must identify the same create.
   if (payload.request_id !== input.requestId) {
     throw new Error("Create payload request_id does not match the voucher.");
+  }
+  if (payload.offline_voucher_id !== undefined &&
+      payload.offline_voucher_id !== input.localId) {
+    throw new Error("Create payload offline_voucher_id does not match the voucher.");
   }
   if ((payload.cmp_id !== undefined && payload.cmp_id !== input.companyId) ||
       (payload.cmpId !== undefined && payload.cmpId !== input.companyId)) {
@@ -206,6 +239,26 @@ export async function getTransactionSyncSummary(
   });
 }
 
+function storedFailureReason(errorDetails: string | null): string | null {
+  try {
+    const details: unknown = JSON.parse(errorDetails || "");
+    if (!details || typeof details !== "object" || !("kind" in details) ||
+        details.kind !== "server_rejection" || !("response" in details)) return null;
+    const response = details.response;
+    if (!response || typeof response !== "object" || !("message" in response) ||
+        typeof response.message !== "string") return null;
+    const message = response.message.trim().replace(/\s+/g, " ");
+    // Reject structured responses rather than showing raw JSON or diagnostics.
+    return message && !message.startsWith("{") && !message.startsWith("[") ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+function shortReason(message: string): string {
+  return message.length > 140 ? `${message.slice(0, 137).trimEnd()}...` : message;
+}
+
 function syncReason(status: SaleOrderSyncRow["status"], errorDetails: string | null): string | null {
   if (status === "manual_review") {
     try {
@@ -215,7 +268,7 @@ function syncReason(status: SaleOrderSyncRow["status"], errorDetails: string | n
         if (response && typeof response === "object" && "data" in response) {
           const data = response.data;
           if (data && typeof data === "object" && "outcome" in data) {
-            if (data.outcome === "conflict") return "Server request conflicts with this saved order.";
+            if (data.outcome === "conflicting" || data.outcome === "conflict") return "Server request conflicts with this saved order.";
             if (data.outcome === "unverifiable") return "Server could not verify this saved order.";
           }
         }
@@ -233,7 +286,10 @@ function syncReason(status: SaleOrderSyncRow["status"], errorDetails: string | n
     }
     return "Review this order before syncing again.";
   }
-  if (status === "failed") return "Server rejected this order. Review its details.";
+  if (status === "failed") {
+    const message = storedFailureReason(errorDetails);
+    return message ? shortReason(message) : "Server rejected this order. Review its details.";
+  }
   if (status === "uncertain") return "Upload outcome is unconfirmed.";
   return null;
 }
@@ -273,6 +329,7 @@ export async function listSaleOrderSyncRows(
         status,
         voucherNumber: status === "synced" ? row.server_voucher_number : null,
         reason: syncReason(status, row.error_details),
+        failureReason: status === "failed" ? storedFailureReason(row.error_details) : null,
       };
     });
   });
@@ -291,6 +348,7 @@ export async function getNextSaleOrderSyncJob(userId: string, companyId: string)
          v.voucher_status, v.sync_status AS voucher_sync_status,
          o.status AS outbox_status, o.attempt_count
        FROM sync_outbox o JOIN offline_vouchers v ON v.local_id = o.voucher_local_id
+         JOIN offline_submission_revisions r ON r.outbox_id = o.id AND r.active = 1
        WHERE v.user_id = ? AND v.company_id = ? AND v.voucher_type = 'sale_order'
          AND o.voucher_type = 'sale_order' AND o.operation = 'create'
          AND v.voucher_status = 'active' AND v.sync_status NOT IN ('synced', 'failed', 'manual_review')
@@ -307,6 +365,175 @@ export async function getNextSaleOrderSyncJob(userId: string, companyId: string)
   });
 }
 
+/** Read only: correction must reconcile this exact failed frozen submission first. */
+export async function getFailedSaleOrderRevisionForCorrection(
+  userId: string,
+  companyId: string,
+  localId: string,
+): Promise<FailedSaleOrderRevision> {
+  return withOfflineDatabase(userId, async (database) => {
+    await assertOnlineSaleOrderSyncAccess(userId, companyId);
+    const row = await database.getFirstAsync<{
+      local_id: string; outbox_id: string; request_id: string; payload_json: string;
+      display_snapshot_json: string; voucher_date: string; amount: number;
+      created_at: string; updated_at: string; revision_number: number; attempt_count: number;
+    }>(
+      `SELECT v.local_id, o.id AS outbox_id, v.request_id, v.payload_json,
+         v.display_snapshot_json, v.voucher_date, v.amount, v.created_at, v.updated_at,
+         r.revision_number, r.attempt_count
+       FROM offline_vouchers v JOIN sync_outbox o ON o.voucher_local_id = v.local_id
+         JOIN offline_submission_revisions r ON r.outbox_id = o.id AND r.active = 1
+       WHERE v.local_id = ? AND v.user_id = ? AND v.company_id = ?
+         AND v.voucher_type = 'sale_order' AND v.voucher_status = 'active'
+         AND v.sync_status = 'failed' AND o.operation = 'create' AND o.status = 'failed'
+         AND r.status = 'failed' AND r.request_id = v.request_id AND r.payload_json = v.payload_json`,
+      localId, userId, companyId,
+    );
+    if (!row) {
+      throw new Error("Only the latest active Failed Sale Order revision can be corrected.");
+    }
+    return {
+      localId: row.local_id, outboxId: row.outbox_id, userId, companyId,
+      requestId: row.request_id, payloadJson: row.payload_json,
+      displaySnapshotJson: row.display_snapshot_json, voucherDate: row.voucher_date,
+      amount: row.amount, originalOfflineCreatedAt: row.created_at,
+      expectedUpdatedAt: row.updated_at, revisionNumber: row.revision_number,
+      attemptCount: row.attempt_count,
+    };
+  });
+}
+
+export async function markFailedSaleOrderRevisionSynced(
+  revision: FailedSaleOrderRevision,
+  serverId: string,
+  voucherNumber: string,
+  syncedAt: string,
+): Promise<void> {
+  if (!serverId.trim() || !voucherNumber.trim() || Number.isNaN(Date.parse(syncedAt))) {
+    throw new Error("Confirmed Sale Order response is missing its server identity or sync time.");
+  }
+  await withOfflineDatabase(revision.userId, async (database) => {
+    await assertOnlineSaleOrderSyncAccess(revision.userId, revision.companyId);
+    await database.withTransactionAsync(async () => {
+      const now = new Date().toISOString();
+      const voucher = await database.runAsync(
+        `UPDATE offline_vouchers SET sync_status = 'synced', server_id = ?,
+           server_voucher_number = ?, synced_at = ?, updated_at = ?
+         WHERE local_id = ? AND user_id = ? AND company_id = ? AND request_id = ?
+           AND updated_at = ? AND sync_status = 'failed' AND server_id IS NULL`,
+        serverId, voucherNumber, syncedAt, now, revision.localId, revision.userId,
+        revision.companyId, revision.requestId, revision.expectedUpdatedAt,
+      );
+      if (voucher.changes !== 1) throw new Error("Failed Sale Order changed during reconciliation.");
+      const outbox = await database.runAsync(
+        `UPDATE sync_outbox SET status = 'synced', synced_at = ?, updated_at = ?
+         WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
+           AND status = 'failed' AND attempt_count = ?`,
+        syncedAt, now, revision.outboxId, revision.localId, revision.attemptCount,
+      );
+      if (outbox.changes !== 1) throw new Error("Failed Sale Order outbox changed during reconciliation.");
+    });
+  });
+}
+
+export async function markFailedSaleOrderRevisionManualReview(
+  revision: FailedSaleOrderRevision,
+  errorDetails: string,
+): Promise<void> {
+  if (!errorDetails.trim()) throw new Error("Manual review details are required.");
+  await withOfflineDatabase(revision.userId, async (database) => {
+    await assertOnlineSaleOrderSyncAccess(revision.userId, revision.companyId);
+    await database.withTransactionAsync(async () => {
+      const now = new Date().toISOString();
+      const voucher = await database.runAsync(
+        `UPDATE offline_vouchers SET sync_status = 'manual_review', updated_at = ?
+         WHERE local_id = ? AND user_id = ? AND company_id = ? AND request_id = ?
+           AND updated_at = ? AND sync_status = 'failed' AND server_id IS NULL`,
+        now, revision.localId, revision.userId, revision.companyId,
+        revision.requestId, revision.expectedUpdatedAt,
+      );
+      if (voucher.changes !== 1) throw new Error("Failed Sale Order changed during reconciliation.");
+      const outbox = await database.runAsync(
+        `UPDATE sync_outbox SET status = 'manual_review', error_details = ?, updated_at = ?
+         WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
+           AND status = 'failed' AND attempt_count = ?`,
+        errorDetails, now, revision.outboxId, revision.localId, revision.attemptCount,
+      );
+      if (outbox.changes !== 1) throw new Error("Failed Sale Order outbox changed during reconciliation.");
+    });
+  });
+}
+
+/** Atomically supersede a confirmed-absent failed revision and activate its replacement. */
+export async function activateCorrectedSaleOrderRevision(
+  input: ActivateCorrectedSaleOrderRevisionInput,
+): Promise<number> {
+  const { failedRevision } = input;
+  if (!uuidPattern.test(input.newOutboxId) || !input.newRequestId.trim() ||
+      input.newRequestId === failedRevision.requestId) {
+    throw new Error("Corrected Sale Order needs a new request ID and outbox ID.");
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.voucherDate) || !Number.isFinite(input.amount)) {
+    throw new Error("Corrected Sale Order has invalid date or amount.");
+  }
+  const failedPayload = parseJsonObject(failedRevision.payloadJson, "Failed Sale Order payload");
+  const payload = parseJsonObject(input.payloadJson, "Corrected Sale Order payload");
+  parseJsonObject(input.displaySnapshotJson, "Corrected Sale Order display snapshot");
+  if (payload.request_id !== input.newRequestId || payload.cmp_id !== failedRevision.companyId ||
+      payload.offline_voucher_id !== failedRevision.localId ||
+      payload.creation_source !== "offline" ||
+      payload.offline_created_at !== input.originalOfflineCreatedAt ||
+      failedPayload.offline_created_at !== input.originalOfflineCreatedAt) {
+    throw new Error("Corrected Sale Order payload does not preserve its offline identity.");
+  }
+  return withOfflineDatabase(failedRevision.userId, async (database) => {
+    await assertOnlineSaleOrderSyncAccess(failedRevision.userId, failedRevision.companyId);
+    let revisionNumber = 0;
+    await database.withTransactionAsync(async () => {
+      const now = new Date().toISOString();
+      const oldRevision = await database.runAsync(
+        `UPDATE offline_submission_revisions SET active = 0, updated_at = ?
+         WHERE outbox_id = ? AND voucher_local_id = ? AND active = 1
+           AND status = 'failed' AND request_id = ? AND payload_json = ?
+           AND attempt_count = ? AND revision_number = ?`,
+        now, failedRevision.outboxId, failedRevision.localId, failedRevision.requestId,
+        failedRevision.payloadJson, failedRevision.attemptCount, failedRevision.revisionNumber,
+      );
+      if (oldRevision.changes !== 1) throw new Error("Failed Sale Order revision changed before correction.");
+      const oldOutbox = await database.runAsync(
+        `UPDATE sync_outbox SET operation = 'superseded', status = 'superseded', updated_at = ?
+         WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
+           AND status = 'failed' AND attempt_count = ?`,
+        now, failedRevision.outboxId, failedRevision.localId, failedRevision.attemptCount,
+      );
+      if (oldOutbox.changes !== 1) throw new Error("Failed Sale Order outbox changed before correction.");
+      const voucher = await database.runAsync(
+        `UPDATE offline_vouchers SET request_id = ?, payload_json = ?, display_snapshot_json = ?,
+           voucher_date = ?, amount = ?, sync_status = 'pending', synced_at = NULL,
+           updated_at = ?
+         WHERE local_id = ? AND user_id = ? AND company_id = ? AND request_id = ?
+           AND updated_at = ? AND sync_status = 'failed' AND server_id IS NULL`,
+        input.newRequestId, input.payloadJson, input.displaySnapshotJson, input.voucherDate,
+        input.amount, now, failedRevision.localId, failedRevision.userId,
+        failedRevision.companyId, failedRevision.requestId, failedRevision.expectedUpdatedAt,
+      );
+      if (voucher.changes !== 1) throw new Error("Failed Sale Order changed before correction.");
+      await database.runAsync(
+        `INSERT INTO sync_outbox (id, voucher_local_id, voucher_type, operation, status, created_at, updated_at)
+         VALUES (?, ?, 'sale_order', 'create', 'pending', ?, ?)`,
+        input.newOutboxId, failedRevision.localId, now, now,
+      );
+      const revision = await database.getFirstAsync<{ revision_number: number }>(
+        "SELECT revision_number FROM offline_submission_revisions WHERE outbox_id = ? AND active = 1",
+        input.newOutboxId,
+      );
+      if (!revision) throw new Error("Corrected Sale Order revision was not created.");
+      revisionNumber = revision.revision_number;
+    });
+    return revisionNumber;
+  });
+}
+
 /** Commit both uploading flags and the attempt count before any network call. */
 export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedRetry = false): Promise<string> {
   return withOfflineDatabase(job.userId, async (database) => {
@@ -320,6 +547,7 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
         `SELECT v.request_id, v.payload_json, v.voucher_status,
            v.sync_status AS voucher_sync_status, o.status AS outbox_status, o.attempt_count
          FROM offline_vouchers v JOIN sync_outbox o ON o.voucher_local_id = v.local_id
+           JOIN offline_submission_revisions r ON r.outbox_id = o.id AND r.active = 1
          WHERE v.local_id = ? AND o.id = ? AND v.user_id = ? AND v.company_id = ?
            AND v.voucher_type = 'sale_order' AND o.voucher_type = 'sale_order'
            AND o.operation = 'create'`,
@@ -333,6 +561,7 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
       }
       const payload = parseJsonObject(row.payload_json, "Offline Sale Order payload");
       if (payload.request_id !== job.requestId || payload.cmp_id !== job.companyId ||
+          (payload.offline_voucher_id !== undefined && payload.offline_voucher_id !== job.localId) ||
           (payload.cmpId !== undefined && payload.cmpId !== job.companyId) ||
           payload.creation_source !== "offline" ||
           typeof payload.offline_created_at !== "string" ||
@@ -367,6 +596,7 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
 export async function setSaleOrderSyncOutcome(
   job: SaleOrderSyncJob,
   outcome: "uncertain" | "failed",
+  errorDetails: string | null = null,
 ): Promise<void> {
   await withOfflineDatabase(job.userId, async (database) => {
     await assertOnlineSaleOrderSyncAccess(job.userId, job.companyId);
@@ -381,10 +611,10 @@ export async function setSaleOrderSyncOutcome(
       );
       if (voucher.changes !== 1) throw new Error("Sale Order changed during sync recovery.");
       const outbox = await database.runAsync(
-        `UPDATE sync_outbox SET status = ?, updated_at = ?
+        `UPDATE sync_outbox SET status = ?, error_details = ?, updated_at = ?
          WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
            AND status = 'syncing' AND attempt_count BETWEEN 1 AND 2`,
-        outcome, now, job.outboxId, job.localId,
+        outcome, outcome === "failed" ? errorDetails : null, now, job.outboxId, job.localId,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during recovery.");
     });

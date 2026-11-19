@@ -1,5 +1,5 @@
 import { withOfflineDatabase } from "@/offline/database/database";
-import { assertOfflineVoucherAccess } from "@/offline/vouchers/offlineVoucherRepository";
+import { assertOfflineVoucherAccess, assertOnlineSaleOrderSyncAccess } from "@/offline/vouchers/offlineVoucherRepository";
 import { canEditUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineSaleOrderEligibility";
 import type { OfflineCreateJobState } from "@/offline/vouchers/offlineSaleOrderEligibility";
 import type { CreateSaleOrderPayload } from "@/services/saleOrder.service";
@@ -41,6 +41,7 @@ export type OfflineSaleOrderDetail = {
   requestId: string;
   outboxId: string | null;
   updatedAt: string;
+  failureReason: string | null;
 };
 
 export function getOfflineLocalReference(localId: string): string {
@@ -128,10 +129,12 @@ export async function getOfflineSaleOrderDetail(
   userId: string,
   companyId: string,
   localId: string,
+  allowOnlineCorrection = false,
 ): Promise<OfflineSaleOrderDetail> {
   if (!localId.trim()) throw new Error("A local Sale Order ID is required.");
   return withOfflineDatabase(userId, async (database) => {
-    await assertOfflineVoucherAccess(userId, companyId);
+    if (allowOnlineCorrection) await assertOnlineSaleOrderSyncAccess(userId, companyId);
+    else await assertOfflineVoucherAccess(userId, companyId);
     const row = await database.getFirstAsync<OfflineDetailRow>(
       `SELECT local_id, company_id, request_id, voucher_date, amount,
         payload_json, display_snapshot_json, voucher_status, updated_at,
@@ -141,8 +144,8 @@ export async function getOfflineSaleOrderDetail(
       localId, userId, companyId,
     );
     if (!row) throw new Error("This offline Sale Order is unavailable for this company.");
-    const jobs = await database.getAllAsync<OfflineCreateJobState>(
-      "SELECT id, voucher_type, operation, status, attempt_count FROM sync_outbox WHERE voucher_local_id = ?",
+    const jobs = await database.getAllAsync<OfflineCreateJobState & { error_details: string | null }>(
+      "SELECT id, voucher_type, operation, status, attempt_count, error_details FROM sync_outbox WHERE voucher_local_id = ?",
       localId,
     );
     const canEdit = canEditUnattemptedOfflineSaleOrder(row, jobs);
@@ -274,11 +277,20 @@ export async function getOfflineSaleOrderDetail(
         final_amount: payload.finalAmount,
       },
     };
+    const activeJob = jobs.find((job) => job.operation === "create");
+    let failureReason: string | null = null;
+    if (row.sync_status === "failed" && activeJob?.error_details) {
+      try {
+        const details = JSON.parse(activeJob.error_details) as { response?: { message?: string } };
+        failureReason = details.response?.message ?? null;
+      } catch { failureReason = activeJob.error_details; }
+    }
     return {
       saleOrder, localReference: getOfflineLocalReference(row.local_id),
       syncStatus: row.sync_status, canEdit, canCancel: canEdit,
       requestId: row.request_id, outboxId: canEdit ? jobs[0].id : null,
       updatedAt: row.updated_at,
+      failureReason,
     };
   });
 }

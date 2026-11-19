@@ -59,6 +59,7 @@ export function prepareOfflineSaleOrderAttempt(
   // The backend selects frozen tax calculation only for an offline Create body.
   payload.creation_source = "offline";
   payload.offline_created_at = offlineCreatedAt;
+  payload.offline_voucher_id = localId;
   // The snapshot is for a future offline list/detail screen. It retains the
   // exact prices, quantities, discounts, taxes, and totals the user reviewed.
   const displaySnapshot = {

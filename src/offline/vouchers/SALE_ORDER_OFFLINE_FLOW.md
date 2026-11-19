@@ -105,3 +105,96 @@ The Create and Update API bodies include Narration. Offline Save includes it in 
 Web references: `frontend/src/pages/sales/SaleOrderCreatePage.jsx`, `frontend/src/api/services/saleOrder.service.js`, `backend/Model/SaleOrder.js`, `backend/services/saleOrderDocument.service.js`, and `backend/services/saleOrder.service.js`. The web Create form has no Narration field; the mobile field follows the native Sale form as requested.
 
 Sale Order Detail shows a Narration card when the saved text is nonempty. It reads the same optional field from the Online order response or the Offline detail mapper, so older orders with null or missing Narration show no card. This follows native `sale-detail.tsx`; the web `frontend/src/components/transactions/details/SaleOrderDetailView.jsx` does not currently show Narration.
+
+## Batch 4C.2: stable identity and revision history
+
+New offline Create bodies include `offline_voucher_id` equal to the full SQLite
+`local_id` UUID. The existing screen-local frozen attempt preserves this UUID,
+the `request_id`, and the original JSON on identical save retries. Unattempted
+offline edits rebuild the body using the same local ID and request ID. Older
+frozen bodies are read and uploaded unchanged.
+
+Migration 15 adds `offline_submission_revisions` and
+`offline_submission_attempts`. It backfills one active revision per existing
+voucher/outbox pair with the saved request ID, frozen payload, status, error,
+attempt count, and timestamps. Existing attempts receive ordinal records with
+estimated times because the old schema did not store each attempt time. New
+attempts receive their exact committed claim time. A partial unique index
+allows only one active revision per logical voucher. SQLite triggers keep the
+active revision aligned with the existing queue during Create, unattempted Edit,
+attempt claims, and status/error changes. The original voucher row and its
+creation timestamp are untouched. The tables accept `sale_order`, `sale`, and
+`receipt` types; only Sale Order uses the sync flow in this batch.
+
+Uncertain Sale Order recovery calls `POST /api/sale-orders/reconcile` with the
+saved request ID, optional offline voucher ID, and original frozen payload.
+Only `matched` plus the original request ID, offline ID when present, offline
+creation time, server ID, number, and sync time marks the voucher Synced.
+`conflicting` and `unverifiable` move it to Manual Review. `not_found` retains
+the existing single identical retry limit; it does not establish that another
+request cannot still commit. A Create response with
+`SALE_ORDER_OFFLINE_VOUCHER_CONFLICT` becomes Manual Review without another
+submission. Failed Order correction and revision activation remain for 4C.3;
+this batch adds no screen actions.
+
+Backend references: `backend/Model/SaleOrder.js`,
+`backend/services/saleOrder.service.js`,
+`backend/controllers/saleOrderController.js`, and
+`backend/routes/saleOrder/saleOrderRoute.js` in the web repository.
+
+## Batch 4C.3: Failed revision correction service
+
+This batch adds no buttons or screens. `correctFailedOfflineSaleOrder` is the
+future UI entry point. It accepts an edited Redux Sale Order draft only after
+the repository has confirmed that the current voucher is the latest active
+`failed` revision with a failed Create job; syncing, uncertain, synced, manual
+review, stale, and superseded revisions cannot enter the correction path.
+
+The service first sends the exact old frozen payload, request ID, and stable
+offline voucher ID to `POST /api/sale-orders/reconcile`. A validated `matched`
+response marks the old revision Synced and blocks correction. `conflicting`,
+`unverifiable`, malformed successful responses, and legacy attempted payloads
+without the stable ID become Manual Review. Network and authentication errors
+leave the Failed revision unchanged and block correction. A `not_found` can
+create a new revision only for a stable-ID payload that is still locally
+eligible; it is never presented as proof that the old request cannot still
+commit.
+
+For an eligible correction, the service generates a new request ID and outbox
+ID, retains the existing `local_id`, `offline_voucher_id`, and original
+`offline_created_at`, then rebuilds the Create payload with the normal offline
+calculation helper. Migration 16 adds revision numbers and changes outbox
+uniqueness to one active `create` job per voucher, retaining older jobs as
+`superseded`. One SQLite transaction deactivates the prior failed revision,
+supersedes its job, stores the new frozen payload and display snapshot, updates
+the current voucher row, and inserts the new pending job. Optimistic timestamp,
+request, payload, attempt-count, and active-revision checks reject stale
+editors and concurrent correction or Sync All work. Sync All joins only the
+active revision, so it cannot upload a superseded payload. A server
+offline-voucher conflict still enters the existing reconciliation/Manual Review
+path rather than spawning another revision.
+
+The future 4C.4 UI must load the failed revision into a draft, call this
+service only while online, display `synced` or `manual_review` as terminal
+states, and refresh local voucher queries after `corrected`. It must not offer
+the action for legacy attempted records or while synchronization is running.
+
+## Batch 4C.4: Failed Order correction UI
+
+Offline Sale Order Detail now displays the saved server rejection message for
+a Failed order and offers **Edit & Correct** only when online. Synced,
+Uncertain, and Manual Review rows remain protected. The existing Edit screen
+has a correction mode: it reads the failed local revision through the online
+authorization guard, hydrates the existing Redux Sale Order form, and uses the
+normal online master selectors so a deleted or inactive customer, product, or
+charge can be replaced. It keeps the saved price, tax, narration, and
+calculation values until the user changes them.
+
+**Save & Submit** calls `correctFailedOfflineSaleOrder` first; it never uses
+the normal online Create request. On a new revision it then calls the existing
+sync engine for that local ID only. If another pending order is ahead in FIFO,
+the revised order remains Pending and the UI explains that Sync All will send
+it later. It never uploads that earlier order as a side effect. All outcomes
+invalidate local voucher, transaction-sync, and dashboard queries. A 400/422
+server rejection now preserves the server message with the Failed outbox row,
+so the Detail screen can show the actual reason during a later correction.

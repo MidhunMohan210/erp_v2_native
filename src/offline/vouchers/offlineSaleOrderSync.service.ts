@@ -9,7 +9,7 @@ export type SaleOrderSyncResult = {
   status: "complete" | "stopped" | "busy";
   syncedCount: number;
   reason?: "requires_recovery" | "access_changed" | "claim_failed" |
-    "upload_uncertain" | "commit_uncertain" | "manual_review" | "production_disabled";
+    "upload_uncertain" | "commit_uncertain" | "manual_review" | "production_disabled" | "fifo_pending";
   detail?: "invalid_payload" | "job_changed" | "local_database_error";
 };
 
@@ -38,6 +38,7 @@ function claimFailureDetail(error: unknown): SaleOrderSyncResult["detail"] {
 
 function invalidFrozenPayloadReason(job: SaleOrderSyncJob, payload: CreateSaleOrderPayload): string | null {
   if (payload.request_id !== job.requestId) return "request_id_mismatch";
+  if (payload.offline_voucher_id !== undefined && payload.offline_voucher_id !== job.localId) return "offline_voucher_id_mismatch";
   if (payload.cmp_id !== job.companyId ||
       (payload.cmpId !== undefined && payload.cmpId !== job.companyId)) return "company_mismatch";
   if (payload.creation_source !== "offline") return "offline_source_missing";
@@ -47,13 +48,14 @@ function invalidFrozenPayloadReason(job: SaleOrderSyncJob, payload: CreateSaleOr
 }
 
 function validServerDetails(
-  details: { id?: string; voucher_number?: string; request_id?: string;
+  details: { id?: string; voucher_number?: string; request_id?: string; offline_voucher_id?: string | null;
     creation_source?: string; offline_created_at?: string | null; synced_at?: string | null },
   job: SaleOrderSyncJob,
   payload: CreateSaleOrderPayload,
 ): { id: string; voucherNumber: string; syncedAt: string } | null {
   const valid = Boolean(details.id && details.voucher_number && details.synced_at &&
     details.request_id === job.requestId && details.creation_source === "offline" &&
+    (!payload.offline_voucher_id || details.offline_voucher_id === payload.offline_voucher_id) &&
     details.offline_created_at &&
     Date.parse(details.offline_created_at) === Date.parse(payload.offline_created_at || "") &&
     !Number.isNaN(Date.parse(details.synced_at)));
@@ -70,6 +72,7 @@ export async function syncPendingSaleOrders(
   userId: string,
   companyId: string,
   onEvent?: (event: SaleOrderSyncEvent) => void,
+  onlyLocalId?: string,
 ): Promise<SaleOrderSyncResult> {
   if (isSyncRunning) return { status: "busy", syncedCount: 0 };
   isSyncRunning = true;
@@ -84,6 +87,10 @@ export async function syncPendingSaleOrders(
         return { status: "stopped", syncedCount, reason: "access_changed" };
       }
       if (!job) return { status: "complete", syncedCount };
+      // Immediate correction must not upload an older unrelated voucher.
+      if (onlyLocalId && job.localId !== onlyLocalId) {
+        return { status: "complete", syncedCount, reason: "fifo_pending" };
+      }
       // Progress reporting must never change the persisted sync outcome.
       const report = (event: SaleOrderSyncEvent) => {
         try { onEvent?.(event); } catch { /* UI listeners are optional. */ }
@@ -148,7 +155,7 @@ export async function syncPendingSaleOrders(
           report({ type: "uncertain", localId: job.localId });
           return { status: "stopped", syncedCount, reason: "manual_review" };
         }
-        const serverDetails = result.outcome === "match" && result.exists === true
+        const serverDetails = result.outcome === "matched" && result.exists === true
           ? validServerDetails(result, job, payload) : null;
         if (serverDetails) {
           try {
@@ -162,7 +169,7 @@ export async function syncPendingSaleOrders(
           report({ type: "synced", localId: job.localId });
           continue;
         }
-        if (result.outcome === "conflict" || result.outcome === "unverifiable") {
+        if (result.outcome === "conflicting" || result.outcome === "unverifiable") {
           try {
             await markSaleOrderManualReview(job, JSON.stringify({
               verified_at: new Date().toISOString(), response: verification.body,
@@ -204,9 +211,33 @@ export async function syncPendingSaleOrders(
         response = await saleOrderService.createSaleOrderForSync(payload);
       } catch (error) {
         const status = httpStatus(error);
+        if (status === 409 && error && typeof error === "object" && "response" in error) {
+          const response = error.response;
+          const body = response && typeof response === "object" && "data" in response ? response.data : null;
+          if (body && typeof body === "object" && "code" in body &&
+              body.code === "SALE_ORDER_OFFLINE_VOUCHER_CONFLICT") {
+            try {
+              await setSaleOrderSyncOutcome(job, "uncertain");
+              await markSaleOrderManualReview({ ...job, voucherSyncStatus: "uncertain",
+                outboxStatus: "uncertain", attemptCount: job.attemptCount + 1 },
+              JSON.stringify({ kind: "offline_voucher_conflict", response: body,
+                checked_at: new Date().toISOString() }));
+            } catch {
+              report({ type: "uncertain", localId: job.localId });
+              return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+            }
+            report({ type: "manual_review", localId: job.localId });
+            continue;
+          }
+        }
         if (status === 400 || status === 422) {
           try {
-            await setSaleOrderSyncOutcome(job, "failed");
+            const body = error && typeof error === "object" && "response" in error &&
+              error.response && typeof error.response === "object" && "data" in error.response
+              ? error.response.data : null;
+            await setSaleOrderSyncOutcome(job, "failed", JSON.stringify({
+              kind: "server_rejection", response: body, checked_at: new Date().toISOString(),
+            }));
           } catch {
             report({ type: "uncertain", localId: job.localId });
             return { status: "stopped", syncedCount, reason: "commit_uncertain" };

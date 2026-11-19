@@ -57,10 +57,11 @@ export function useOfflineSaleOrderDetailQuery(
   companyId: string,
   localId: string,
   enabled: boolean,
+  allowOnlineCorrection = false,
 ) {
   return useQuery({
     queryKey: offlineSaleOrderQueryKeys.detail(userId, companyId, localId),
-    queryFn: () => getOfflineSaleOrderDetail(userId, companyId, localId),
+    queryFn: () => getOfflineSaleOrderDetail(userId, companyId, localId, allowOnlineCorrection),
     enabled: enabled && Boolean(userId) && Boolean(companyId) && Boolean(localId),
     refetchOnMount: "always",
   });

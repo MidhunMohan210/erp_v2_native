@@ -166,6 +166,7 @@ export type CreateSaleOrderPayload = {
   request_id?: string;
   creation_source?: "online" | "offline";
   offline_created_at?: string;
+  offline_voucher_id?: string;
   cmp_id: string;
   cmpId: string;
   transactionDate: string;
@@ -223,6 +224,7 @@ export type CreatedSaleOrder = {
   creation_source?: "online" | "offline";
   offline_created_at?: string | null;
   synced_at?: string | null;
+  offline_voucher_id?: string | null;
 };
 
 export type CreateSaleOrderResponse = {
@@ -237,10 +239,13 @@ export type CreateSaleOrderResponse = {
 export type VerifySaleOrderResponse = {
   success: boolean;
   data?: {
-    outcome: "match" | "not_found" | "conflict" | "unverifiable";
+    outcome: "matched" | "not_found" | "conflicting" | "unverifiable";
     exists: boolean;
     transaction_type: string;
+    reason?: string;
+    request_may_be_in_flight?: boolean;
     request_id?: string;
+    offline_voucher_id?: string | null;
     id?: string;
     voucher_number?: string;
     creation_source?: "online" | "offline";
@@ -385,8 +390,10 @@ export const saleOrderService = {
     payload: CreateSaleOrderPayload,
   ): Promise<{ status: number; body: VerifySaleOrderResponse }> {
     const response = await api.post<VerifySaleOrderResponse>(
-      `/api/sale-orders/by-request-id/${encodeURIComponent(requestId)}/verify`,
-      { cmp_id: payload.cmp_id, payload },
+      "/api/sale-orders/reconcile",
+      { cmp_id: payload.cmp_id, request_id: requestId,
+        ...(payload.offline_voucher_id ? { offline_voucher_id: payload.offline_voucher_id } : {}),
+        payload },
     );
     return { status: response.status, body: response.data };
   },

@@ -27,6 +27,8 @@ import {
 } from "@/hooks/queries/saleOrderQueries";
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
 import { getOfflineSaleOrderForEdit, saveOfflineSaleOrderEdit } from "@/offline/vouchers/offlineSaleOrderEdit.service";
+import { correctFailedOfflineSaleOrder, getFailedOfflineSaleOrderForCorrection } from "@/offline/vouchers/offlineSaleOrderCorrection.service";
+import { syncPendingSaleOrders } from "@/offline/vouchers/offlineSaleOrderSync.service";
 import {
   buildCreateSaleOrderPayload,
   saleOrderService,
@@ -77,7 +79,7 @@ type UpdateSaleOrderInput = {
 };
 
 export default function SaleOrderEditScreen() {
-  const params = useLocalSearchParams<{ id?: string; local?: string }>();
+  const params = useLocalSearchParams<{ id?: string; local?: string; correct?: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
   const dispatch = useAppDispatch();
@@ -101,8 +103,9 @@ export default function SaleOrderEditScreen() {
   const companyId = selectedCompany?._id ?? "";
   const saleOrderId = params.id ?? "";
   const masterMode = getSaleOrderMasterMode(appMode, userId, companyId, isOfflineSession);
-  const isOffline = params.local === "1" || masterMode === "offline";
-  const onlineEnabled = !isOffline && masterMode === "online";
+  const isCorrection = params.correct === "1";
+  const isOffline = !isCorrection && (params.local === "1" || masterMode === "offline");
+  const onlineEnabled = isCorrection ? masterMode === "online" : !isOffline && masterMode === "online";
   const [isOfflineSaving, setIsOfflineSaving] = useState(false);
   const [offlineSaveError, setOfflineSaveError] = useState("");
   const isOfflineSavingRef = useRef(false);
@@ -115,7 +118,8 @@ export default function SaleOrderEditScreen() {
   const saleOrderQuery = useSaleOrderDetailQuery(
     saleOrderId,
     companyId,
-    onlineEnabled && Boolean(saleOrderId && companyId),
+    // Existing online branch: onlineEnabled && Boolean(saleOrderId && companyId).
+    onlineEnabled && !isCorrection && Boolean(saleOrderId && companyId),
   );
   const offlineEditQuery = useQuery({
     queryKey: ["offline-vouchers", "sale-order-edit", userId, companyId, saleOrderId],
@@ -123,12 +127,18 @@ export default function SaleOrderEditScreen() {
     enabled: isOffline && masterMode === "offline" && Boolean(userId && companyId && saleOrderId),
     refetchOnMount: "always",
   });
-  const saleOrder = isOffline ? offlineEditQuery.data?.saleOrder : saleOrderQuery.data;
+  const correctionQuery = useQuery({
+    queryKey: ["offline-vouchers", "sale-order-correction", userId, companyId, saleOrderId],
+    queryFn: () => getFailedOfflineSaleOrderForCorrection(userId, companyId, saleOrderId),
+    enabled: isCorrection && masterMode === "online" && Boolean(userId && companyId && saleOrderId),
+    refetchOnMount: "always",
+  });
+  const saleOrder = isCorrection ? correctionQuery.data?.saleOrder : isOffline ? offlineEditQuery.data?.saleOrder : saleOrderQuery.data;
 
   useEffect(() => {
-    if (!saleOrder || !companyId || (!isOffline && saleOrderQuery.isFetching)) return;
+    if (!saleOrder || !companyId || (!isCorrection && !isOffline && saleOrderQuery.isFetching)) return;
 
-    if (!isOffline &&
+    if (!isCorrection && !isOffline &&
       getTallyModificationState(saleOrder.tally_ref, saleOrder.status === "open") !==
       "allowed"
     ) {
@@ -138,10 +148,10 @@ export default function SaleOrderEditScreen() {
 
     dispatch(loadSaleOrderForEdit({
       companyId, saleOrder,
-      requestId: isOffline ? offlineEditQuery.data?.requestId : undefined,
-      isOffline,
+      requestId: isCorrection ? correctionQuery.data?.requestId : isOffline ? offlineEditQuery.data?.requestId : undefined,
+      isOffline: isOffline || isCorrection,
     }));
-  }, [companyId, dispatch, isOffline, offlineEditQuery.data?.requestId, saleOrder, saleOrderQuery.isFetching]);
+  }, [companyId, correctionQuery.data?.requestId, dispatch, isCorrection, isOffline, offlineEditQuery.data?.requestId, saleOrder, saleOrderQuery.isFetching]);
 
   useEffect(() => {
     // The edit draft is temporary and must not leak into another voucher flow.
@@ -263,6 +273,40 @@ export default function SaleOrderEditScreen() {
     const selectedSeries = voucherDraft.selectedSeries;
     const selectedParty = voucherDraft.selectedParty;
 
+    if (isCorrection) {
+      if (isOfflineSavingRef.current || masterMode !== "online") return;
+      isOfflineSavingRef.current = true;
+      setIsOfflineSaving(true);
+      setOfflineSaveError("");
+      void (async () => {
+        try {
+          const correction = await correctFailedOfflineSaleOrder(userId, companyId, saleOrderId, voucherDraft);
+          if (correction.status === "synced") toast.success("The original Sale Order was already synced.");
+          else if (correction.status === "manual_review") toast.error("This Sale Order needs manual review.");
+          else {
+            const sync = await syncPendingSaleOrders(userId, companyId, undefined, saleOrderId);
+            if (sync.reason === "fifo_pending") toast.success("Correction saved. It will be submitted through Sync All after earlier orders.");
+            else if (sync.status === "complete" && sync.syncedCount > 0) toast.success("Corrected Sale Order synced.");
+            else toast.success("Correction saved safely. Use Sync All to finish submission.");
+          }
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["offline-vouchers"] }),
+            queryClient.invalidateQueries({ queryKey: ["transaction-sync"] }),
+            invalidateTodayTransactions(queryClient, companyId),
+          ]);
+          dispatch(resetVoucherDraft());
+          router.replace({ pathname: "/sale-order-detail", params: { id: saleOrderId, local: "1" } });
+        } catch (error) {
+          const message = getUpdateErrorMessage(error);
+          setOfflineSaveError(message);
+          toast.error(message);
+        } finally {
+          isOfflineSavingRef.current = false;
+          setIsOfflineSaving(false);
+        }
+      })();
+      return;
+    }
     if (isOffline) {
       if (isOfflineSavingRef.current || !offlineEditQuery.data || masterMode !== "offline") return;
       isOfflineSavingRef.current = true;
@@ -362,6 +406,15 @@ export default function SaleOrderEditScreen() {
     );
   }
 
+  if (isCorrection && masterMode !== "online") {
+    return (
+      <View className="flex-1 bg-white"><ScreenHeader title="Correct Failed Sale Order" />
+        <PageError title="Internet connection required" description="Connect to the internet to reconcile and correct this Sale Order."
+          onRetry={() => router.back()} />
+      </View>
+    );
+  }
+
   if (isOffline && masterMode !== "offline") {
     return (
       <View className="flex-1 bg-white">
@@ -373,7 +426,7 @@ export default function SaleOrderEditScreen() {
     );
   }
 
-  if (isOffline ? offlineEditQuery.isLoading : saleOrderQuery.isLoading) {
+  if (isCorrection ? correctionQuery.isLoading : isOffline ? offlineEditQuery.isLoading : saleOrderQuery.isLoading) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Edit Sale Order" />
@@ -382,7 +435,7 @@ export default function SaleOrderEditScreen() {
     );
   }
 
-  if (!isOffline && saleOrderQuery.isFetching) {
+  if (!isCorrection && !isOffline && saleOrderQuery.isFetching) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Edit Sale Order" />
@@ -391,28 +444,28 @@ export default function SaleOrderEditScreen() {
     );
   }
 
-  if ((isOffline ? offlineEditQuery.isError : saleOrderQuery.isError) || !saleOrder) {
+  if ((isCorrection ? correctionQuery.isError : isOffline ? offlineEditQuery.isError : saleOrderQuery.isError) || !saleOrder) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Edit Sale Order" />
         <PageError
           title="Could not load sale order"
-          description={isOffline && offlineEditQuery.error instanceof Error
+          description={isCorrection && correctionQuery.error instanceof Error ? correctionQuery.error.message : isOffline && offlineEditQuery.error instanceof Error
             ? offlineEditQuery.error.message
             : "The voucher may be unavailable or you may not have access."}
-          onRetry={() => void (isOffline ? offlineEditQuery.refetch() : saleOrderQuery.refetch())}
+          onRetry={() => void (isCorrection ? correctionQuery.refetch() : isOffline ? offlineEditQuery.refetch() : saleOrderQuery.refetch())}
         />
       </View>
     );
   }
 
-  if (!isOffline &&
+  if (!isCorrection && !isOffline &&
     getTallyModificationState(saleOrder.tally_ref, saleOrder.status === "open") !==
     "allowed"
   ) {
     return (
       <View className="flex-1 bg-white">
-        <ScreenHeader title="Edit Sale Order" />
+        <ScreenHeader title={isCorrection ? "Correct Failed Sale Order" : "Edit Sale Order"} />
         <View className="flex-1 items-center justify-center px-6">
           <Text className="text-center text-[15px] font-bold text-slate-800">
             {saleOrder.status !== "open"
@@ -464,7 +517,7 @@ export default function SaleOrderEditScreen() {
       >
         <VoucherCreateHeader
           title="Sale Order"
-          description="Update the date and order details."
+          description={isCorrection ? "Correct the rejected details, then save and submit." : "Update the date and order details."}
           transactionDate={voucherDraft.transactionDate}
           onTransactionDateChange={(date) => dispatch(setVoucherDate(date))}
         >
@@ -475,6 +528,13 @@ export default function SaleOrderEditScreen() {
             onPress={() => undefined}
           />
         </VoucherCreateHeader>
+        {isCorrection ? (
+          <View className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+            <Text className="text-[12px] leading-5 text-amber-900">
+              Current customers, products, and charges are loaded from the server. If a saved selection is missing or inactive, replace it before submitting.
+            </Text>
+          </View>
+        ) : null}
 
         <View className="mt-4">
           <VoucherPartySelector
@@ -537,19 +597,19 @@ export default function SaleOrderEditScreen() {
       </KeyboardAvoidingView>
 
       <VoucherSubmitFooter
-        actionLabel={isOffline ? "Save Offline" : "Update sale order"}
-        pendingLabel={isOffline ? "Saving offline..." : "Updating..."}
+        actionLabel={isCorrection ? "Save & Submit" : isOffline ? "Save Offline" : "Update sale order"}
+        pendingLabel={isCorrection ? "Reconciling and submitting..." : isOffline ? "Saving offline..." : "Updating..."}
         summaryLabel="Final amount"
         summaryValue={voucherDraft.additionalChargeTotals.finalAmount.toFixed(2)}
-        isSubmitting={isOffline ? isOfflineSaving : updateSaleOrderMutation.isPending}
+        isSubmitting={isCorrection || isOffline ? isOfflineSaving : updateSaleOrderMutation.isPending}
         error={
-          isOffline
+          isCorrection || isOffline
             ? offlineSaveError
             : updateSaleOrderMutation.error
               ? getUpdateErrorMessage(updateSaleOrderMutation.error)
               : ""
         }
-        disabled={isUpdateDisabled || isOfflineSaving}
+        disabled={isUpdateDisabled || isOfflineSaving || (isCorrection && masterMode !== "online")}
         onPress={handleUpdateSaleOrder}
       />
 

@@ -6,6 +6,7 @@ import {
   Calculator,
   ReceiptText,
   Pencil,
+  RotateCcw,
   Printer,
   Truck,
   UserRound,
@@ -111,7 +112,8 @@ export default function SaleOrderDetailScreen() {
   const saleOrderId = params.id ?? "";
   const companyId = selectedCompany?._id ?? "";
   const offlineQuery = useOfflineSaleOrderDetailQuery(
-    userId, companyId, saleOrderId, isOffline && masterMode === "offline",
+    userId, companyId, saleOrderId, isOffline && (masterMode === "offline" || masterMode === "online"),
+    masterMode === "online",
   );
   const cancelSaleOrderMutation = useMutation({
     mutationFn: () =>
@@ -360,8 +362,28 @@ export default function SaleOrderDetailScreen() {
             <VoucherDetailRow label="Local ID" value={offlineQuery.data?.localReference ?? ""} />
           </View>
         ) : null}
+        {isOffline && offlineQuery.data?.syncStatus === "failed" ? (
+          <View className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 p-4">
+            <Text className="text-[13px] font-bold text-rose-800">Server rejected this Sale Order</Text>
+            <Text className="mt-1 text-[12px] leading-5 text-rose-700">
+              {offlineQuery.data.failureReason ?? "Review the order details and correct the rejected values."}
+            </Text>
+          </View>
+        ) : null}
 
         <View className="mb-4 flex-row gap-2">
+          {isOffline && offlineQuery.data?.syncStatus === "failed" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Edit and correct failed sale order"
+              disabled={masterMode !== "online" || offlineQuery.isFetching}
+              onPress={() => router.push({ pathname: "/sale-order-edit", params: { id: saleOrderId, local: "1", correct: "1" } })}
+              className={`flex-1 items-center justify-center rounded-2xl border border-[#134074] px-2 py-3 ${masterMode === "online" ? "bg-[#134074]" : "bg-[#134074] opacity-45"}`}
+            >
+              <RotateCcw color="#ffffff" size={17} strokeWidth={2.2} />
+              <Text className="mt-1 text-center text-[11px] font-extrabold text-white">Edit & Correct</Text>
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Edit sale order"

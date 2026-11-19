@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { BottomSheetModal } from "@gorhom/bottom-sheet";
+import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Building2, Check, CircleAlert, FileText } from "lucide-react-native";
 
 import { PageError } from "@/components/feedback/PageError";
 import { PageLoader } from "@/components/feedback/PageLoader";
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { SaleOrderFailureSheet } from "@/components/vouchers/SaleOrderFailureSheet";
 import { useSaleOrderSyncRowsQuery } from "@/hooks/queries/transactionSyncQueries";
 import { getOfflineLocalReference } from "@/offline/vouchers/offlineSaleOrderRead.service";
 import type { SaleOrderSyncRow } from "@/offline/vouchers/offlineVoucherRepository";
@@ -46,10 +49,13 @@ function statusBadgeColors(status: SaleOrderSyncRow["status"]) {
   return { background: "bg-slate-100", text: "text-slate-600" };
 }
 
-function SyncOrderRow({ order, shaded }: { order: SaleOrderSyncRow; shaded: boolean }) {
+function SyncOrderRow({ order, shaded, onFailedPress }: {
+  order: SaleOrderSyncRow; shaded: boolean; onFailedPress: (order: SaleOrderSyncRow) => void;
+}) {
   const badgeColors = statusBadgeColors(order.status);
-  return (
-    <View className={`border-b border-[#E3EAF2] px-3 py-4 ${shaded ? "bg-[#F7F9FC]" : "bg-white"}`}>
+  const failed = order.status === "failed";
+  const content = (
+    <>
       <View className="flex-row items-start justify-between gap-3">
         <Text className="min-w-0 flex-1 text-[16px] font-bold text-[#17203a]">
           {order.voucherNumber ?? "Number Pending"}
@@ -77,12 +83,25 @@ function SyncOrderRow({ order, shaded }: { order: SaleOrderSyncRow; shaded: bool
           </Text>
         </View>
       ) : null}
-    </View>
+    </>
   );
+  if (failed) {
+    return (
+      <Pressable accessibilityRole="button" accessibilityLabel="View failed sale order reason"
+        onPress={() => onFailedPress(order)}
+        className={`border-b border-[#E3EAF2] px-3 py-4 ${shaded ? "bg-[#F7F9FC]" : "bg-white"}`}>
+        {content}
+      </Pressable>
+    );
+  }
+  return <View className={`border-b border-[#E3EAF2] px-3 py-4 ${shaded ? "bg-[#F7F9FC]" : "bg-white"}`}>{content}</View>;
 }
 
 export default function SaleOrderSyncScreen() {
   const [filter, setFilter] = useState<SyncFilter>("all");
+  const router = useRouter();
+  const failureSheetRef = useRef<BottomSheetModal>(null);
+  const [selectedFailure, setSelectedFailure] = useState<SaleOrderSyncRow | null>(null);
   const insets = useSafeAreaInsets();
   const userId = useAppSelector((state) => state.auth.user?._id ?? "");
   const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated);
@@ -103,6 +122,16 @@ export default function SaleOrderSyncScreen() {
     { key: "attention", label: "Attention", count: allOrders.filter((order) => matchesFilter(order, "attention")).length },
     { key: "synced", label: "Synced", count: allOrders.filter((order) => order.status === "synced").length },
   ];
+  const openFailure = (order: SaleOrderSyncRow) => {
+    if (order.status !== "failed") return;
+    setSelectedFailure(order);
+    failureSheetRef.current?.present();
+  };
+  const seeDetails = () => {
+    if (!selectedFailure) return;
+    failureSheetRef.current?.dismiss();
+    router.push({ pathname: "/sale-order-detail", params: { id: selectedFailure.localId, local: "1" } });
+  };
 
   return (
     <View className="flex-1 bg-white">
@@ -177,13 +206,20 @@ export default function SaleOrderSyncScreen() {
             ) : (
               <View className="border-t border-[#E3EAF2]">
                 {visibleOrders.map((order, index) => (
-                  <SyncOrderRow key={order.localId} order={order} shaded={index % 2 === 1} />
+                  <SyncOrderRow key={order.localId} order={order} shaded={index % 2 === 1} onFailedPress={openFailure} />
                 ))}
               </View>
             )}
           </ScrollView>
         </View>
       )}
+      <SaleOrderFailureSheet
+        sheetRef={failureSheetRef}
+        voucherNumber={selectedFailure?.voucherNumber ?? "Number Pending"}
+        amount={selectedFailure?.amount ?? 0}
+        reason={selectedFailure?.failureReason ?? "Server rejected this order. Review its details."}
+        onSeeDetails={seeDetails}
+      />
     </View>
   );
 }

@@ -90,6 +90,7 @@ test("freezes backend payload and display prices, taxes, discounts and totals", 
   assert.equal(JSON.parse(attempt.payloadJson).items[0].rate, 120);
   assert.equal(JSON.parse(attempt.payloadJson).narration, "Deliver before noon");
   assert.equal(JSON.parse(attempt.payloadJson).creation_source, "offline");
+  assert.equal(JSON.parse(attempt.payloadJson).offline_voucher_id, localId);
   assert.equal(Number.isNaN(Date.parse(JSON.parse(attempt.payloadJson).offline_created_at)), false);
   const snapshot = JSON.parse(attempt.displaySnapshotJson);
   assert.equal(snapshot.voucherNumber, "Number Pending");

@@ -18,6 +18,8 @@ import { addVoucherCancellation } from "./011_add_voucher_cancellation";
 import { addVoucherSyncedAt } from "./012_add_voucher_synced_at";
 import { addVoucherUncertainStatus } from "./013_add_voucher_uncertain_status";
 import { addVoucherManualReview } from "./014_add_voucher_manual_review";
+import { addSubmissionRevisions } from "./015_add_submission_revisions";
+import { supportCorrectedSubmissionRevisions } from "./016_support_corrected_submission_revisions";
 
 // This TypeScript type is a rule for migration objects in our source code.
 // Every migration needs a version, a readable name, and an up function.
@@ -48,5 +50,7 @@ export const migrations: Migration[] = [
   addVoucherSyncedAt,
   addVoucherUncertainStatus,
   addVoucherManualReview,
+  addSubmissionRevisions,
+  supportCorrectedSubmissionRevisions,
 ];
 //createMigrationLedger is the first migration: version 1.It is added to the migrations array:
