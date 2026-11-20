@@ -56,6 +56,7 @@ function createEnvironment(databasePath) {
   const revisionsMigration = loadTypeScript("../src/offline/database/migrations/015_add_submission_revisions.ts", {});
   const correctedRevisionsMigration = loadTypeScript("../src/offline/database/migrations/016_support_corrected_submission_revisions.ts", {});
   const eligibility = loadTypeScript("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
+  const errorClassification = loadTypeScript("../src/offline/vouchers/saleOrderSyncErrorClassification.ts", {});
   async function migrate(userId) {
     open(userId);
     await migration.createOfflineVouchers.up({ execAsync: async (sql) => database.exec(sql) });
@@ -112,8 +113,10 @@ function createEnvironment(databasePath) {
     },
     "@/store": { store: { getState: () => state } },
     "./offlineSaleOrderEligibility": eligibility,
+    "./saleOrderSyncErrorClassification": errorClassification,
   });
-  return { files, state, migrate, open, repository, setActiveUser: (id) => { activeUser = id; },
+  return { files, state, migrate, open, repository, errorClassification,
+    setActiveUser: (id) => { activeUser = id; },
     setAuthorized: (value) => { authorized = value; }, setFailOutbox: (value) => { failOutbox = value; },
     setFailOutboxUpdate: (value) => { failOutboxUpdate = value; } };
 }
@@ -625,6 +628,7 @@ function syncVoucher(requestId, localSuffix, outboxSuffix) {
 function loadSyncService(env, upload, verify = async () => { throw new Error("unexpected verify"); }) {
   return loadTypeScript("../src/offline/vouchers/offlineSaleOrderSync.service.ts", {
     "@/offline/vouchers/offlineVoucherRepository": env.repository,
+    "@/offline/vouchers/saleOrderSyncErrorClassification": env.errorClassification,
     "@/services/saleOrder.service": { saleOrderService: {
       createSaleOrderForSync: upload, verifySaleOrderForSync: verify,
     } },
@@ -639,6 +643,36 @@ function confirmedResponse(payload, status = 201) {
       voucher_number: `SO-${payload.request_id}`,
       synced_at: "2026-11-17T12:00:00.000Z" } } } };
 }
+
+function structuredError(status, code, category, submissionOutcome, message = "Safe message") {
+  return { response: { status, data: {
+    success: false, code, category, submission_outcome: submissionOutcome, message,
+  } } };
+}
+
+test("structured Sale Order errors map every E1 category without message matching", () => {
+  const classification = loadTypeScript(
+    "../src/offline/vouchers/saleOrderSyncErrorClassification.ts", {},
+  );
+  const cases = [
+    [structuredError(422, "SALE_ORDER_INVALID_VALUES", "user_correctable", "definite_rejection"), "failed", true],
+    [structuredError(400, "SALE_ORDER_METADATA_INVALID", "manual_review", "definite_rejection"), "manual_review", false],
+    [structuredError(403, "SALE_ORDER_ACCESS_REQUIRED", "access_required", "definite_rejection"), "access_required", false],
+    [structuredError(403, "SALE_ORDER_OFFLINE_SYNC_DISABLED", "system_unavailable", "definite_rejection"), "system_unavailable", false],
+    [structuredError(500, "SALE_ORDER_UNKNOWN_FAILURE", "unknown_outcome", "unknown_outcome"), "uncertain", false],
+    [structuredError(500, "SALE_ORDER_INVALID_VALUES", "user_correctable", "definite_rejection"), "uncertain", false],
+    [structuredError(409, "SALE_ORDER_REQUEST_ID_CONFLICT", "manual_review", "definite_rejection"), "reconcile", false],
+    [structuredError(422, "SALE_ORDER_FUTURE_EDITABLE_ERROR", "user_correctable", "definite_rejection"), "manual_review", false],
+  ];
+  for (const [error, action, canCorrect] of cases) {
+    const result = classification.classifySaleOrderCreateError(error);
+    assert.equal(result.action, action);
+    assert.equal(result.canCorrect, canCorrect);
+  }
+  assert.equal(classification.classifySaleOrderCreateError({ response: { status: 422 } }).action, "manual_review");
+  assert.equal(classification.classifySaleOrderCreateError({ response: { status: 404 } }).action, "reconcile");
+  assert.equal(classification.classifySaleOrderCreateError(new Error("timeout")).action, "uncertain");
+});
 
 test("sync uploads active Sale Orders FIFO, skips cancelled, and commits server identity", async () => {
   const env = createEnvironment(); await env.migrate("user-A");
@@ -950,7 +984,10 @@ test("definite validation rejection marks Failed and continues the next order", 
   db.prepare("UPDATE sync_outbox SET created_at = ? WHERE id = ?").run("2026-11-10", first.outboxId);
   env.state.appMode.mode = "online";
   const service = loadSyncService(env, async (payload) => {
-    if (payload.request_id === "first") throw { response: { status: 422 } };
+    if (payload.request_id === "first") throw structuredError(
+      422, "SALE_ORDER_INVALID_VALUES", "user_correctable", "definite_rejection",
+      "Check the editable values.",
+    );
     return confirmedResponse(payload);
   });
   const events = [];
@@ -963,6 +1000,60 @@ test("definite validation rejection marks Failed and continues the next order", 
   assert.equal(db.prepare("SELECT status FROM sync_outbox WHERE id = ?").get(first.outboxId).status, "failed");
   assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers WHERE local_id = ?").get(second.localId).sync_status, "synced");
   assert.equal(db.prepare("SELECT payload_json FROM offline_vouchers WHERE local_id = ?").get(first.localId).payload_json, first.payloadJson);
+});
+
+test("unknown 422 is Manual Review while access and system errors leave recoverable Uncertain jobs", async () => {
+  const cases = [
+    [{ response: { status: 422, data: { message: "Legacy validation" } } }, "manual_review", "complete", "Review this order before syncing again."],
+    [structuredError(403, "SALE_ORDER_ACCESS_REQUIRED", "access_required", "definite_rejection"), "uncertain", "access_changed", "Sign in and confirm company access before syncing this order."],
+    [structuredError(409, "SALE_ORDER_OFFLINE_SYNC_DISABLED", "system_unavailable", "definite_rejection"), "uncertain", "production_disabled", "Offline Sale Order sync is unavailable. Try again later."],
+  ];
+  for (const [error, expectedStatus, expectedReason, expectedRowReason] of cases) {
+    const env = createEnvironment(); await env.migrate("user-A");
+    const input = syncVoucher("classified", "000000000001", "000000000002");
+    await env.repository.queueOfflineVoucherCreate(input);
+    env.state.appMode.mode = "online";
+    const service = loadSyncService(env, async () => { throw error; });
+    const result = await service.syncPendingSaleOrders("user-A", "company-A");
+    assert.equal(result.reason ?? "complete", expectedReason);
+    const db = env.open("user-A");
+    assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, expectedStatus);
+    const outbox = db.prepare("SELECT status, error_details FROM sync_outbox").get();
+    assert.equal(outbox.status, expectedStatus);
+    assert.equal(JSON.parse(outbox.error_details).kind, "server_rejection");
+    const rows = await env.repository.listSaleOrderSyncRows("user-A", "company-A");
+    assert.equal(rows[0].reason, expectedRowReason);
+  }
+});
+
+test("series replacement enters Failed while unsupported user-correctable codes enter Manual Review", async () => {
+  for (const [code, expectedStatus] of [
+    ["SALE_ORDER_SERIES_UNAVAILABLE", "failed"],
+    ["SALE_ORDER_FUTURE_EDITABLE_ERROR", "manual_review"],
+  ]) {
+    const env = createEnvironment(); await env.migrate("user-A");
+    const input = syncVoucher("classified", "000000000001", "000000000002");
+    await env.repository.queueOfflineVoucherCreate(input);
+    env.state.appMode.mode = "online";
+    const service = loadSyncService(env, async () => { throw structuredError(
+      422, code, "user_correctable", "definite_rejection",
+    ); });
+    await service.syncPendingSaleOrders("user-A", "company-A");
+    const db = env.open("user-A");
+    assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, expectedStatus);
+    assert.equal(db.prepare("SELECT status FROM sync_outbox").get().status, expectedStatus);
+    if (expectedStatus === "failed") {
+      const revision = await env.repository.getFailedSaleOrderRevisionForCorrection(
+        "user-A", "company-A", input.localId,
+      );
+      assert.equal(revision.localId, input.localId);
+    } else {
+      await assert.rejects(
+        env.repository.getFailedSaleOrderRevisionForCorrection("user-A", "company-A", input.localId),
+        /Only the latest active Failed Sale Order revision can be corrected/,
+      );
+    }
+  }
 });
 
 test("authorization failure stops and an interrupted upload verifies after service restart", async () => {
@@ -985,6 +1076,80 @@ test("authorization failure stops and an interrupted upload verifies after servi
   assert.equal(uploads, 0);
 });
 
+test("an access change after a committed claim cannot leave the job in syncing", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  const input = syncVoucher("first", "000000000001", "000000000002");
+  await env.repository.queueOfflineVoucherCreate(input);
+  env.state.appMode.mode = "online";
+  const job = await env.repository.getNextSaleOrderSyncJob("user-A", "company-A");
+  await env.repository.beginSaleOrderSyncAttempt(job);
+  await env.repository.recoverClaimedSaleOrderAfterAccessChange(
+    job, JSON.stringify({ kind: "access_required" }),
+  );
+  const db = env.open("user-A");
+  assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, "uncertain");
+  assert.equal(db.prepare("SELECT status FROM sync_outbox").get().status, "uncertain");
+  assert.equal(db.prepare("SELECT attempt_count FROM sync_outbox").get().attempt_count, 1);
+  assert.equal(db.prepare("SELECT status FROM offline_submission_revisions").get().status, "uncertain");
+});
+
+test("access and system blocks survive restart, reconcile first, and preserve the frozen identity", async () => {
+  const cases = [
+    [structuredError(401, "SALE_ORDER_ACCESS_REQUIRED", "access_required", "definite_rejection"), "access_changed"],
+    [structuredError(403, "SALE_ORDER_OFFLINE_SYNC_DISABLED", "system_unavailable", "definite_rejection"), "production_disabled"],
+  ];
+  for (const [blockedError, firstReason] of cases) {
+    const env = createEnvironment(); await env.migrate("user-A");
+    const input = syncVoucher("blocked", "000000000001", "000000000002");
+    await env.repository.queueOfflineVoucherCreate(input);
+    env.state.appMode.mode = "online";
+    const db = env.open("user-A");
+    const original = db.prepare(`SELECT v.request_id, v.payload_json, o.id AS outbox_id,
+      r.revision_number FROM offline_vouchers v JOIN sync_outbox o
+      ON o.voucher_local_id = v.local_id JOIN offline_submission_revisions r
+      ON r.outbox_id = o.id AND r.active = 1`).get();
+
+    const firstRun = loadSyncService(env, async () => { throw blockedError; });
+    assert.equal((await firstRun.syncPendingSaleOrders("user-A", "company-A")).reason, firstReason);
+    assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, "uncertain");
+
+    // A newly loaded service represents an app restart. A continuing access
+    // block must stop at verification and cannot submit the Create again.
+    let blockedUploads = 0;
+    const restartedBlocked = loadSyncService(env, async () => {
+      blockedUploads += 1;
+      throw new Error("blocked job was uploaded without reconciliation");
+    }, async () => { throw { response: { status: 403 } }; });
+    assert.equal((await restartedBlocked.syncPendingSaleOrders("user-A", "company-A")).reason,
+      "access_changed");
+    assert.equal(blockedUploads, 0);
+    assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, "uncertain");
+
+    const sequence = [];
+    const restored = loadSyncService(env, async (payload) => {
+      sequence.push("upload");
+      assert.equal(JSON.stringify(payload), input.payloadJson);
+      return confirmedResponse(payload);
+    }, async (requestId, payload) => {
+      sequence.push("verify");
+      assert.equal(requestId, input.requestId);
+      assert.equal(JSON.stringify(payload), input.payloadJson);
+      return verification("not_found", payload);
+    });
+    assert.equal((await restored.syncPendingSaleOrders("user-A", "company-A")).syncedCount, 1);
+    assert.deepEqual(sequence, ["verify", "upload"]);
+    const saved = db.prepare(`SELECT v.request_id, v.payload_json, v.sync_status,
+      o.id AS outbox_id, r.revision_number FROM offline_vouchers v JOIN sync_outbox o
+      ON o.voucher_local_id = v.local_id JOIN offline_submission_revisions r
+      ON r.outbox_id = o.id AND r.active = 1`).get();
+    assert.equal(saved.request_id, original.request_id);
+    assert.equal(saved.payload_json, original.payload_json);
+    assert.equal(saved.outbox_id, original.outbox_id);
+    assert.equal(saved.revision_number, original.revision_number);
+    assert.equal(saved.sync_status, "synced");
+  }
+});
+
 test("a second lost response cannot trigger a third upload", async () => {
   const { env, db } = await uncertainFixture();
   let uploads = 0;
@@ -997,14 +1162,14 @@ test("a second lost response cannot trigger a third upload", async () => {
   assert.equal(db.prepare("SELECT status FROM sync_outbox").get().status, "uncertain");
 });
 
-test("offline voucher collision moves the attempted revision to manual review", async () => {
+test("offline voucher collision reconciles identity before moving to manual review", async () => {
   const env = createEnvironment(); await env.migrate("user-A");
   const input = syncVoucher("collision", "000000000001", "000000000002");
   await env.repository.queueOfflineVoucherCreate(input);
   env.state.appMode.mode = "online";
-  const service = loadSyncService(env, async () => { throw {
-    response: { status: 409, data: { code: "SALE_ORDER_OFFLINE_VOUCHER_CONFLICT" } },
-  }; });
+  const service = loadSyncService(env, async () => { throw structuredError(
+    409, "SALE_ORDER_OFFLINE_VOUCHER_CONFLICT", "manual_review", "definite_rejection",
+  ); }, async (_, payload) => verification("conflicting", payload));
   assert.deepEqual(JSON.parse(JSON.stringify(await service.syncPendingSaleOrders("user-A", "company-A"))),
     { status: "complete", syncedCount: 0 });
   const db = env.open("user-A");
@@ -1030,7 +1195,7 @@ test("401 upload and 409 response preserve the claimed request for verification"
     assert.equal(db.prepare("SELECT attempt_count FROM sync_outbox").get().attempt_count, 1);
     assert.equal(db.prepare("SELECT payload_json FROM offline_vouchers").get().payload_json, input.payloadJson);
     assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status,
-      status === 401 ? "syncing" : "uncertain");
+      "uncertain");
   }
 });
 
@@ -1173,7 +1338,14 @@ async function failedCorrectionFixture(overrides = {}, databasePath) {
   const db = env.open("user-A");
   db.prepare("UPDATE offline_vouchers SET created_at = ?, sync_status = 'failed' WHERE local_id = ?")
     .run("2026-11-11T10:00:00.001Z", input.localId);
-  db.prepare("UPDATE sync_outbox SET status = 'failed', attempt_count = 1 WHERE id = ?").run(input.outboxId);
+  const errorDetails = env.errorClassification.serializeSaleOrderSyncError(
+    env.errorClassification.classifySaleOrderCreateError(structuredError(
+      422, "SALE_ORDER_INVALID_VALUES", "user_correctable", "definite_rejection",
+    )),
+    structuredError(422, "SALE_ORDER_INVALID_VALUES", "user_correctable", "definite_rejection"),
+  );
+  db.prepare("UPDATE sync_outbox SET status = 'failed', attempt_count = 1, error_details = ? WHERE id = ?")
+    .run(errorDetails, input.outboxId);
   return { env, input, db };
 }
 
@@ -1337,7 +1509,12 @@ test("multiple corrections retain frozen revisions and associate attempts with t
     .run(input.localId);
   db.prepare(`UPDATE sync_outbox SET status = 'failed', attempt_count = 1,
     error_details = ? WHERE id = ?`)
-    .run('{"message":"revision 2 rejected"}', "00000000-0000-4000-8000-000000000502");
+    .run(env.errorClassification.serializeSaleOrderSyncError(
+      env.errorClassification.classifySaleOrderCreateError(structuredError(
+        422, "SALE_ORDER_INVALID_VALUES", "user_correctable", "definite_rejection",
+      )),
+      structuredError(422, "SALE_ORDER_INVALID_VALUES", "user_correctable", "definite_rejection"),
+    ), "00000000-0000-4000-8000-000000000502");
   const frozenBeforeSecondCorrection = db.prepare(`SELECT revision_number, payload_json
     FROM offline_submission_revisions ORDER BY revision_number`).all().map((row) => ({ ...row }));
 

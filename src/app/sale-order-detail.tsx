@@ -290,6 +290,13 @@ export default function SaleOrderDetailScreen() {
     correctionNavigationInProgress.current = true;
     setIsCheckingCorrectionReachability(true);
     try {
+      const latest = await offlineQuery.refetch();
+      if (latest.error || !latest.data?.canCorrect) {
+        toast.error(latest.error instanceof Error
+          ? latest.error.message
+          : "This Sale Order is not confirmed as correctable in the Native editor.");
+        return;
+      }
       const state = await checkCorrectionBackendReachability(companyId);
       if (state !== "available") {
         toast.error(correctionReachabilityMessage(state));
@@ -395,7 +402,7 @@ export default function SaleOrderDetailScreen() {
         ) : null}
 
         <View className="mb-4 flex-row gap-2">
-          {isOffline && offlineQuery.data?.syncStatus === "failed" ? (
+          {isOffline && offlineQuery.data?.canCorrect ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Edit and correct failed sale order"

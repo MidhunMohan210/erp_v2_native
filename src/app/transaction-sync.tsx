@@ -68,6 +68,9 @@ function syncStopMessage(
   if (reason === "access_changed") {
     return "Online access changed. Confirm your login and company access before trying again.";
   }
+  if (reason === "production_disabled") {
+    return "Offline Sale Order sync is unavailable. Your saved orders are preserved; try again later.";
+  }
   if (reason === "upload_uncertain" || reason === "requires_recovery" ||
       reason === "commit_uncertain") {
     return "An upload could not be confirmed. The saved order will be checked on your next manual Sync All.";

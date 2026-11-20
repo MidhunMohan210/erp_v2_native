@@ -39,8 +39,10 @@ function createEnvironment() {
     .then(() => uncertainMigration.addVoucherUncertainStatus.up({ execAsync: async (sql) => db.exec(sql) }))
     .then(() => manualReviewMigration.addVoucherManualReview.up({ execAsync: async (sql) => db.exec(sql) }));
   const eligibility = load("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
+  const errorClassification = load("../src/offline/vouchers/saleOrderSyncErrorClassification.ts", {});
   const service = load("../src/offline/vouchers/offlineSaleOrderRead.service.ts", {
     "@/offline/vouchers/offlineSaleOrderEligibility": eligibility,
+    "@/offline/vouchers/saleOrderSyncErrorClassification": errorClassification,
     "@/offline/database/database": { withOfflineDatabase: async (userId, work) => {
       assert.equal(userId, "user-A");
       return work({
@@ -49,6 +51,7 @@ function createEnvironment() {
       });
     } },
     "@/offline/vouchers/offlineVoucherRepository": {
+      assertOnlineSaleOrderSyncAccess: async () => undefined,
       assertOfflineVoucherAccess: async (userId, companyId) => {
         if (!allowed || userId !== "user-A" || companyId !== "company-A") {
           throw new Error("Offline authorization is unavailable for this company.");
@@ -56,7 +59,8 @@ function createEnvironment() {
       },
     },
   });
-  return { db, ready, service, setAllowed: (value) => { allowed = value; } };
+  return { db, ready, service, errorClassification,
+    setAllowed: (value) => { allowed = value; } };
 }
 
 function payload(requestId, companyId) {
@@ -181,6 +185,37 @@ test("offline Detail Edit eligibility follows the actual Create job", async () =
   assert.equal((await read()).canCancel, false);
 });
 
+test("Edit & Correct requires a structured correctable code and current editor capability", async () => {
+  const env = createEnvironment(); await env.ready;
+  insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
+  env.db.exec(`INSERT INTO sync_outbox
+    (id, voucher_local_id, voucher_type, status, created_at, updated_at)
+    VALUES ('job-1', 'local-1', 'sale_order', 'failed', 'now', 'now')`);
+  env.db.exec("UPDATE offline_vouchers SET sync_status = 'failed' WHERE local_id = 'local-1'");
+  const read = () => env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
+
+  assert.equal((await read()).canCorrect, false); // Historical row has no structured code.
+  const correctable = {
+    kind: "server_rejection",
+    classification: {
+      code: "SALE_ORDER_SERIES_UNAVAILABLE",
+      category: "user_correctable",
+      submission_outcome: "definite_rejection",
+      message: "Select another series.",
+    },
+  };
+  env.db.prepare("UPDATE sync_outbox SET error_details = ? WHERE id = 'job-1'")
+    .run(JSON.stringify(correctable));
+  const supported = await read();
+  assert.equal(supported.canCorrect, true);
+  assert.equal(supported.failureReason, "Select another series.");
+
+  correctable.classification.code = "SALE_ORDER_FUTURE_EDITABLE_ERROR";
+  env.db.prepare("UPDATE sync_outbox SET error_details = ? WHERE id = 'job-1'")
+    .run(JSON.stringify(correctable));
+  assert.equal((await read()).canCorrect, false);
+});
+
 test("cancelled Sale Orders remain in list history and show Cancelled in detail", async () => {
   const env = createEnvironment(); await env.ready;
   insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
@@ -286,4 +321,10 @@ test("successful Offline Edit refreshes the local Detail query before return", (
   assert.match(editSource, /invalidateQueries\(\{ queryKey: \["offline-vouchers"\] \}\)/);
   assert.match(editSource, /router\.replace\(\{ pathname: "\/sale-order-detail", params: \{ id: saleOrderId, local: "1" \} \}\)/);
   assert.match(querySource, /refetchOnMount: "always"/);
+});
+
+test("Detail gates Edit & Correct on current correction capability, not Failed status", () => {
+  const source = readFileSync(new URL("../src/app/sale-order-detail.tsx", import.meta.url), "utf8");
+  assert.match(source, /isOffline && offlineQuery\.data\?\.canCorrect/);
+  assert.match(source, /const latest = await offlineQuery\.refetch\(\);[\s\S]*?!latest\.data\?\.canCorrect/);
 });

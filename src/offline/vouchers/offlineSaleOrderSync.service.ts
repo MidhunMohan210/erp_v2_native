@@ -1,8 +1,13 @@
 import {
   assertOnlineSaleOrderSyncAccess, beginSaleOrderSyncAttempt, completeSaleOrderSync,
-  getNextSaleOrderSyncJob, markSaleOrderManualReview, setSaleOrderSyncOutcome,
+  getNextSaleOrderSyncJob, markSaleOrderManualReview,
+  recoverClaimedSaleOrderAfterAccessChange, setSaleOrderSyncOutcome,
   type SaleOrderSyncJob,
 } from "@/offline/vouchers/offlineVoucherRepository";
+import {
+  classifySaleOrderCreateError,
+  serializeSaleOrderSyncError,
+} from "@/offline/vouchers/saleOrderSyncErrorClassification";
 import { saleOrderService, type CreateSaleOrderPayload } from "@/services/saleOrder.service";
 
 export type SaleOrderSyncResult = {
@@ -202,6 +207,14 @@ export async function syncPendingSaleOrders(
       try {
         await assertOnlineSaleOrderSyncAccess(userId, companyId);
       } catch {
+        try {
+          await recoverClaimedSaleOrderAfterAccessChange(job, JSON.stringify({
+            kind: "access_required",
+            checked_at: new Date().toISOString(),
+          }));
+        } catch {
+          return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+        }
         report({ type: "uncertain", localId: job.localId });
         return { status: "stopped", syncedCount, reason: "access_changed" };
       }
@@ -210,53 +223,34 @@ export async function syncPendingSaleOrders(
         // The committed claim precedes this exact frozen request body.
         response = await saleOrderService.createSaleOrderForSync(payload);
       } catch (error) {
-        const status = httpStatus(error);
-        if (status === 409 && error && typeof error === "object" && "response" in error) {
-          const response = error.response;
-          const body = response && typeof response === "object" && "data" in response ? response.data : null;
-          if (body && typeof body === "object" && "code" in body &&
-              body.code === "SALE_ORDER_OFFLINE_VOUCHER_CONFLICT") {
-            try {
-              await setSaleOrderSyncOutcome(job, "uncertain");
-              await markSaleOrderManualReview({ ...job, voucherSyncStatus: "uncertain",
-                outboxStatus: "uncertain", attemptCount: job.attemptCount + 1 },
-              JSON.stringify({ kind: "offline_voucher_conflict", response: body,
-                checked_at: new Date().toISOString() }));
-            } catch {
-              report({ type: "uncertain", localId: job.localId });
-              return { status: "stopped", syncedCount, reason: "commit_uncertain" };
-            }
-            report({ type: "manual_review", localId: job.localId });
-            continue;
-          }
+        const classification = classifySaleOrderCreateError(error);
+        const errorDetails = serializeSaleOrderSyncError(classification, error);
+        const outcome = classification.action === "failed" ? "failed" :
+          classification.action === "manual_review" ? "manual_review" : "uncertain";
+        try {
+          await setSaleOrderSyncOutcome(job, outcome, errorDetails);
+        } catch {
+          report({ type: "uncertain", localId: job.localId });
+          return { status: "stopped", syncedCount, reason: "commit_uncertain" };
         }
-        if (status === 400 || status === 422) {
-          try {
-            const body = error && typeof error === "object" && "response" in error &&
-              error.response && typeof error.response === "object" && "data" in error.response
-              ? error.response.data : null;
-            await setSaleOrderSyncOutcome(job, "failed", JSON.stringify({
-              kind: "server_rejection", response: body, checked_at: new Date().toISOString(),
-            }));
-          } catch {
-            report({ type: "uncertain", localId: job.localId });
-            return { status: "stopped", syncedCount, reason: "commit_uncertain" };
-          }
+        if (classification.action === "failed") {
           report({ type: "failed", localId: job.localId });
           continue;
         }
-        if (status !== 401 && status !== 403) {
-          try { await setSaleOrderSyncOutcome(job, "uncertain"); } catch {
-            report({ type: "uncertain", localId: job.localId });
-            return { status: "stopped", syncedCount, reason: "commit_uncertain" };
-          }
-          report({ type: "uncertain", localId: job.localId });
-        } else {
-          // The committed uploading flag is recovered as Uncertain on the next manual run.
-          report({ type: "uncertain", localId: job.localId });
+        if (classification.action === "manual_review") {
+          report({ type: "manual_review", localId: job.localId });
+          continue;
         }
-        return { status: "stopped", syncedCount,
-          reason: status === 401 || status === 403 ? "access_changed" : "upload_uncertain" };
+        report({ type: "uncertain", localId: job.localId });
+        // Conflicts and legacy 404/409 responses must be reconciled before a final status.
+        if (classification.action === "reconcile") continue;
+        if (classification.action === "access_required") {
+          return { status: "stopped", syncedCount, reason: "access_changed" };
+        }
+        if (classification.action === "system_unavailable") {
+          return { status: "stopped", syncedCount, reason: "production_disabled" };
+        }
+        return { status: "stopped", syncedCount, reason: "upload_uncertain" };
       }
       const saved = response.body?.data?.saleOrder;
       const details = saved ? { ...saved, id: saved._id } : null;

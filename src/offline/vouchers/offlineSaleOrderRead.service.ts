@@ -2,6 +2,10 @@ import { withOfflineDatabase } from "@/offline/database/database";
 import { assertOfflineVoucherAccess, assertOnlineSaleOrderSyncAccess } from "@/offline/vouchers/offlineVoucherRepository";
 import { canEditUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineSaleOrderEligibility";
 import type { OfflineCreateJobState } from "@/offline/vouchers/offlineSaleOrderEligibility";
+import {
+  canCorrectStoredSaleOrderError,
+  storedSaleOrderErrorMessage,
+} from "@/offline/vouchers/saleOrderSyncErrorClassification";
 import type { CreateSaleOrderPayload } from "@/services/saleOrder.service";
 import type { SaleOrderDetail, SaleOrderItem } from "@/types/saleOrder";
 import type { VoucherListItem, VoucherListResponse } from "@/types/voucher";
@@ -37,6 +41,7 @@ export type OfflineSaleOrderDetail = {
   localReference: string;
   syncStatus: string;
   canEdit: boolean;
+  canCorrect: boolean;
   canCancel: boolean;
   requestId: string;
   outboxId: string | null;
@@ -278,16 +283,13 @@ export async function getOfflineSaleOrderDetail(
       },
     };
     const activeJob = jobs.find((job) => job.operation === "create");
-    let failureReason: string | null = null;
-    if (row.sync_status === "failed" && activeJob?.error_details) {
-      try {
-        const details = JSON.parse(activeJob.error_details) as { response?: { message?: string } };
-        failureReason = details.response?.message ?? null;
-      } catch { failureReason = activeJob.error_details; }
-    }
+    const failureReason = row.sync_status === "failed"
+      ? storedSaleOrderErrorMessage(activeJob?.error_details ?? null) : null;
+    const canCorrect = row.sync_status === "failed" &&
+      canCorrectStoredSaleOrderError(activeJob?.error_details ?? null);
     return {
       saleOrder, localReference: getOfflineLocalReference(row.local_id),
-      syncStatus: row.sync_status, canEdit, canCancel: canEdit,
+      syncStatus: row.sync_status, canEdit, canCorrect, canCancel: canEdit,
       requestId: row.request_id, outboxId: canEdit ? jobs[0].id : null,
       updatedAt: row.updated_at,
       failureReason,

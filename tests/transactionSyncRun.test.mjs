@@ -142,6 +142,48 @@ test("a stopped order that remains Pending is not counted as Uncertain", async (
   assert.equal(state.detail, "local_database_error");
 });
 
+test("Sync All reports access and system blocks as Uncertain without claiming success", async () => {
+  for (const reason of ["access_changed", "production_disabled"]) {
+    const slice = loadTypeScript("../src/store/transactionSyncSlice.ts", {
+      "@reduxjs/toolkit": require("@reduxjs/toolkit"),
+    });
+    const store = configureStore({ reducer: { transactionSync: slice.default } });
+    let runs = 0;
+    const coordinator = loadTypeScript("../src/offline/vouchers/transactionSyncRun.service.ts", {
+      "@/lib/queryClient": { queryClient: { invalidateQueries: async () => {} } },
+      "@/offline/vouchers/offlineSaleOrderSync.service": {
+        syncPendingSaleOrders: async (_userId, _companyId, onEvent) => {
+          runs += 1;
+          onEvent({ type: "current", localId: "blocked-order", phase: "verifying" });
+          onEvent({ type: "uncertain", localId: "blocked-order" });
+          return { status: "stopped", syncedCount: 0, reason };
+        },
+      },
+      "@/offline/vouchers/offlineVoucherRepository": {
+        assertOnlineSaleOrderSyncAccess: async () => {},
+        listSaleOrderSyncRows: async () => [{ status: "uncertain" }],
+      },
+      "@/store": { store },
+      "@/store/transactionSyncSlice": slice,
+    });
+    const result = await coordinator.runTransactionSyncAll("user-A", "company-A");
+    assert.equal(result.reason, reason);
+    assert.equal(runs, 1);
+    const state = store.getState().transactionSync;
+    assert.equal(state.syncedCount, 0);
+    assert.equal(state.failedCount, 0);
+    assert.equal(state.manualReviewCount, 0);
+    assert.equal(state.uncertainCount, 1);
+    assert.equal(state.lastLocalId, "blocked-order");
+  }
+});
+
+test("Transaction Sync gives customer-friendly access and system guidance", () => {
+  const source = readFileSync(new URL("../src/app/transaction-sync.tsx", import.meta.url), "utf8");
+  assert.match(source, /Confirm your login and company access before trying again/);
+  assert.match(source, /Your saved orders are preserved; try again later/);
+});
+
 test("release builds do not start offline Sale Order uploads", async () => {
   const slice = loadTypeScript("../src/store/transactionSyncSlice.ts", {
     "@reduxjs/toolkit": require("@reduxjs/toolkit"),

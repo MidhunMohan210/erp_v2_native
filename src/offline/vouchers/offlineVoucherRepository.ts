@@ -2,6 +2,11 @@ import { withOfflineDatabase } from "@/offline/database/database";
 import { readOfflineAuthorization } from "@/services/offlineAuthorization.service";
 import { store } from "@/store";
 import { canEditUnattemptedOfflineSaleOrder } from "./offlineSaleOrderEligibility";
+import {
+  canCorrectStoredSaleOrderError,
+  storedSaleOrderErrorCategory,
+  storedSaleOrderErrorMessage,
+} from "./saleOrderSyncErrorClassification";
 
 export type OfflineVoucherType = "sale_order" | "sale" | "receipt";
 
@@ -240,6 +245,8 @@ export async function getTransactionSyncSummary(
 }
 
 function storedFailureReason(errorDetails: string | null): string | null {
+  const classifiedMessage = storedSaleOrderErrorMessage(errorDetails);
+  if (classifiedMessage) return classifiedMessage;
   try {
     const details: unknown = JSON.parse(errorDetails || "");
     if (!details || typeof details !== "object" || !("kind" in details) ||
@@ -290,7 +297,16 @@ function syncReason(status: SaleOrderSyncRow["status"], errorDetails: string | n
     const message = storedFailureReason(errorDetails);
     return message ? shortReason(message) : "Server rejected this order. Review its details.";
   }
-  if (status === "uncertain") return "Upload outcome is unconfirmed.";
+  if (status === "uncertain") {
+    const category = storedSaleOrderErrorCategory(errorDetails);
+    if (category === "access_required") {
+      return "Sign in and confirm company access before syncing this order.";
+    }
+    if (category === "system_unavailable") {
+      return "Offline Sale Order sync is unavailable. Try again later.";
+    }
+    return "Upload outcome is unconfirmed.";
+  }
   return null;
 }
 
@@ -377,10 +393,11 @@ export async function getFailedSaleOrderRevisionForCorrection(
       local_id: string; outbox_id: string; request_id: string; payload_json: string;
       display_snapshot_json: string; voucher_date: string; amount: number;
       created_at: string; updated_at: string; revision_number: number; attempt_count: number;
+      error_details: string | null;
     }>(
       `SELECT v.local_id, o.id AS outbox_id, v.request_id, v.payload_json,
          v.display_snapshot_json, v.voucher_date, v.amount, v.created_at, v.updated_at,
-         r.revision_number, r.attempt_count
+         r.revision_number, r.attempt_count, o.error_details
        FROM offline_vouchers v JOIN sync_outbox o ON o.voucher_local_id = v.local_id
          JOIN offline_submission_revisions r ON r.outbox_id = o.id AND r.active = 1
        WHERE v.local_id = ? AND v.user_id = ? AND v.company_id = ?
@@ -391,6 +408,9 @@ export async function getFailedSaleOrderRevisionForCorrection(
     );
     if (!row) {
       throw new Error("Only the latest active Failed Sale Order revision can be corrected.");
+    }
+    if (!canCorrectStoredSaleOrderError(row.error_details)) {
+      throw new Error("This Failed Sale Order is not confirmed as correctable in the Native editor.");
     }
     return {
       localId: row.local_id, outboxId: row.outbox_id, userId, companyId,
@@ -595,7 +615,7 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
 /** Keep both rows aligned; a crash before this commit leaves syncing recoverable. */
 export async function setSaleOrderSyncOutcome(
   job: SaleOrderSyncJob,
-  outcome: "uncertain" | "failed",
+  outcome: "uncertain" | "failed" | "manual_review",
   errorDetails: string | null = null,
 ): Promise<void> {
   await withOfflineDatabase(job.userId, async (database) => {
@@ -614,9 +634,36 @@ export async function setSaleOrderSyncOutcome(
         `UPDATE sync_outbox SET status = ?, error_details = ?, updated_at = ?
          WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
            AND status = 'syncing' AND attempt_count BETWEEN 1 AND 2`,
-        outcome, outcome === "failed" ? errorDetails : null, now, job.outboxId, job.localId,
+        outcome, errorDetails, now, job.outboxId, job.localId,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during recovery.");
+    });
+  });
+}
+
+/** Recover a committed claim when the active user/company context changes before upload. */
+export async function recoverClaimedSaleOrderAfterAccessChange(
+  job: SaleOrderSyncJob,
+  errorDetails: string,
+): Promise<void> {
+  await withOfflineDatabase(job.userId, async (database) => {
+    await database.withTransactionAsync(async () => {
+      const now = new Date().toISOString();
+      const voucher = await database.runAsync(
+        `UPDATE offline_vouchers SET sync_status = 'uncertain', updated_at = ?
+         WHERE local_id = ? AND user_id = ? AND company_id = ? AND request_id = ?
+           AND voucher_status = 'active' AND sync_status = 'syncing'
+           AND server_id IS NULL AND server_voucher_number IS NULL`,
+        now, job.localId, job.userId, job.companyId, job.requestId,
+      );
+      if (voucher.changes !== 1) throw new Error("Sale Order changed during access recovery.");
+      const outbox = await database.runAsync(
+        `UPDATE sync_outbox SET status = 'uncertain', error_details = ?, updated_at = ?
+         WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
+           AND status = 'syncing' AND attempt_count BETWEEN 1 AND 2`,
+        errorDetails, now, job.outboxId, job.localId,
+      );
+      if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during access recovery.");
     });
   });
 }

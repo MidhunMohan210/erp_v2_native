@@ -219,6 +219,43 @@ request ID, SQLite revision, or outbox job. Authentication/company-access
 errors remain distinct from connectivity/backend failures; customer validation
 continues to use the actual server master endpoint rather than query cache.
 
+## Batch E2: structured Create errors
+
+Sale Order sync now reads the finalized backend Create error envelope from
+`code`, `category`, `submission_outcome`, and `message`. The backend references
+are `backend/utils/saleOrderCreateError.js`,
+`backend/controllers/saleOrderController.js`,
+`backend/routes/saleOrder/saleOrderRoute.js`, and
+`backend/services/saleOrder.service.js` in the web repository. Native no longer
+uses a 400/422 status by itself as proof that the order can be edited.
+
+A definite `user_correctable` rejection becomes Failed only when its code is
+explicitly supported by the current editor: invalid editable values, or an
+unavailable customer, product, charge, or series. Series errors therefore allow
+selecting a replacement series. An unknown or unsupported `user_correctable`
+code becomes Manual Review instead of Failed. Manual-review categories, invalid
+metadata or identity, derived server values, and unknown codes never enter
+correction. Historical Failed rows without the structured envelope keep their
+stored status but receive the same conservative no-correction treatment. Detail
+rechecks this rule before navigation, and the repository repeats it before
+reconciliation or revision creation.
+
+Manual-review rejections move directly to the existing Manual Review status.
+Access and system-unavailable responses stop the run and retain the attempted
+frozen request as Uncertain so it can be reconciled after login, administrator
+action, or service restoration. Network errors, timeouts, every 5xx response,
+and `unknown_outcome` also become Uncertain. Unknown 400/422 responses become
+Manual Review. Unknown 404/409 responses and both stable identity conflict
+codes become Uncertain first and use the existing reconciliation flow before
+they can become Synced or Manual Review.
+
+The normalized classification and safe server message are stored in the
+existing `sync_outbox.error_details` field and copied to the active revision by
+the existing trigger. No status, table, index, retry limit, request ID, frozen
+payload, FIFO rule, or production sync restriction changes in this batch. A
+future E3 history table is still needed to retain more than the latest
+classification and reconciliation detail for one active revision.
+
 ## F-005 and F-006: Confirmed correction feedback
 
 After an immediate corrected-order sync attempt, the correction screen reads
