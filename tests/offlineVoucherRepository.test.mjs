@@ -201,6 +201,99 @@ test("revision migration preserves an attempted legacy submission and its origin
   assert.throws(() => db.prepare("INSERT INTO offline_submission_revisions SELECT * FROM offline_submission_revisions").run(), /UNIQUE/);
 });
 
+test("migrations 15 and 16 preserve a historical legacy order and its estimated attempt history", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  const migrations = [
+    ["009_create_offline_vouchers.ts", "createOfflineVouchers"],
+    ["010_track_outbox_attempts.ts", "trackOutboxAttempts"],
+    ["011_add_voucher_cancellation.ts", "addVoucherCancellation"],
+    ["012_add_voucher_synced_at.ts", "addVoucherSyncedAt"],
+    ["013_add_voucher_uncertain_status.ts", "addVoucherUncertainStatus"],
+    ["014_add_voucher_manual_review.ts", "addVoucherManualReview"],
+  ];
+  for (const [file, name] of migrations) {
+    const migration = loadTypeScript(`../src/offline/database/migrations/${file}`, {});
+    await migration[name].up({ execAsync: async (sql) => db.exec(sql) });
+  }
+
+  const requestId = "legacy-request-15-16";
+  const payloadJson = JSON.stringify({
+    request_id: requestId,
+    cmp_id: "company-A",
+    creation_source: "offline",
+    offline_created_at: "2026-10-01T08:00:00.000Z",
+    items: [{ id: "product-1", rate: 125 }],
+  });
+  const snapshotJson = JSON.stringify({
+    party: { name: "Historical Customer" },
+    items: [{ name: "Historical Product" }],
+  });
+  const errorDetails = JSON.stringify({ message: "Historical validation failure" });
+  db.prepare(`INSERT INTO offline_vouchers
+    (local_id, user_id, company_id, voucher_type, request_id, voucher_date, amount,
+     payload_json, display_snapshot_json, sync_status, created_at, updated_at)
+    VALUES (?, ?, ?, 'sale_order', ?, ?, ?, ?, ?, 'failed', ?, ?)`)
+    .run("legacy-local-15-16", "user-A", "company-A", requestId, "2026-10-01", 125,
+      payloadJson, snapshotJson, "2026-10-01T08:00:00.000Z", "2026-10-01T08:05:00.000Z");
+  db.prepare(`INSERT INTO sync_outbox
+    (id, voucher_local_id, voucher_type, operation, status, created_at, updated_at,
+     attempt_count, error_details)
+    VALUES (?, ?, 'sale_order', 'create', 'failed', ?, ?, 2, ?)`)
+    .run("legacy-outbox-15-16", "legacy-local-15-16",
+      "2026-10-01T08:00:00.000Z", "2026-10-01T08:05:00.000Z", errorDetails);
+
+  const migration15 = loadTypeScript("../src/offline/database/migrations/015_add_submission_revisions.ts", {});
+  const migration16 = loadTypeScript("../src/offline/database/migrations/016_support_corrected_submission_revisions.ts", {});
+  await migration15.addSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) });
+  await migration16.supportCorrectedSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) });
+
+  const voucherRow = db.prepare(`SELECT request_id, payload_json, display_snapshot_json, sync_status,
+    created_at, updated_at FROM offline_vouchers WHERE local_id = ?`).get("legacy-local-15-16");
+  assert.deepEqual({ ...voucherRow }, {
+    request_id: requestId,
+    payload_json: payloadJson,
+    display_snapshot_json: snapshotJson,
+    sync_status: "failed",
+    created_at: "2026-10-01T08:00:00.000Z",
+    updated_at: "2026-10-01T08:05:00.000Z",
+  });
+  const outboxRow = db.prepare(`SELECT id, operation, status, attempt_count, error_details,
+    created_at, updated_at FROM sync_outbox WHERE voucher_local_id = ?`).get("legacy-local-15-16");
+  assert.deepEqual({ ...outboxRow }, {
+    id: "legacy-outbox-15-16",
+    operation: "create",
+    status: "failed",
+    attempt_count: 2,
+    error_details: errorDetails,
+    created_at: "2026-10-01T08:00:00.000Z",
+    updated_at: "2026-10-01T08:05:00.000Z",
+  });
+  const revision = db.prepare(`SELECT outbox_id, request_id, payload_json, status, error_details,
+    attempt_count, active, revision_number FROM offline_submission_revisions`).get();
+  assert.deepEqual({ ...revision }, {
+    outbox_id: "legacy-outbox-15-16",
+    request_id: requestId,
+    payload_json: payloadJson,
+    status: "failed",
+    error_details: errorDetails,
+    attempt_count: 2,
+    active: 1,
+    revision_number: 1,
+  });
+  assert.deepEqual(db.prepare(`SELECT attempt_number, recorded_at, time_is_estimated
+    FROM offline_submission_attempts ORDER BY attempt_number`).all().map((row) => ({ ...row })), [
+    { attempt_number: 1, recorded_at: "2026-10-01T08:05:00.000Z", time_is_estimated: 1 },
+    { attempt_number: 2, recorded_at: "2026-10-01T08:05:00.000Z", time_is_estimated: 1 },
+  ]);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM offline_submission_revisions
+    WHERE voucher_local_id = ? AND active = 1`).get("legacy-local-15-16").count, 1);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM sync_outbox
+    WHERE voucher_local_id = ? AND operation = 'create'`).get("legacy-local-15-16").count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
+  db.close();
+});
+
 test("cancellation migration preserves existing voucher and outbox rows", async () => {
   const db = new DatabaseSync(":memory:");
   const create = loadTypeScript("../src/offline/database/migrations/009_create_offline_vouchers.ts", {});
@@ -785,7 +878,9 @@ test("verified not_found retries identical request once and commits a 200 replay
   assert.equal(uploads, 1);
   assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, "synced");
   assert.equal(db.prepare("SELECT attempt_count FROM sync_outbox").get().attempt_count, 2);
-  assert.equal(db.prepare("SELECT payload_json FROM offline_vouchers").get().payload_json, input.payloadJson);
+  const saved = db.prepare("SELECT request_id, payload_json FROM offline_vouchers").get();
+  assert.equal(saved.request_id, input.requestId);
+  assert.equal(saved.payload_json, input.payloadJson);
 });
 
 test("conflict and unverifiable persist manual review; malformed match remains uncertain", async () => {
@@ -1039,7 +1134,9 @@ test("read-only sync summary and order rows stay scoped to the selected company"
   await assert.rejects(env.repository.getTransactionSyncSummary("user-B", "company-B"), /No offline database/);
 });
 
-function correctionService(repository, verify, uuids) {
+function correctionService(repository, verify, uuids, createSaleOrder = async () => {
+  throw new Error("Unexpected Sale Order Create request.");
+}) {
   let uuidIndex = 0;
   return loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrection.service.ts", {
     "expo-crypto": { randomUUID: () => uuids[uuidIndex++] },
@@ -1056,7 +1153,10 @@ function correctionService(repository, verify, uuids) {
     "@/offline/vouchers/offlineSaleOrderRead.service": {
       getOfflineSaleOrderDetail: async () => ({ saleOrder: {}, requestId: "request-1" }),
     },
-    "@/services/saleOrder.service": { saleOrderService: { verifySaleOrderForSync: verify } },
+    "@/services/saleOrder.service": { saleOrderService: {
+      verifySaleOrderForSync: verify,
+      createSaleOrder,
+    } },
   });
 }
 
@@ -1076,6 +1176,121 @@ async function failedCorrectionFixture(overrides = {}, databasePath) {
   db.prepare("UPDATE sync_outbox SET status = 'failed', attempt_count = 1 WHERE id = ?").run(input.outboxId);
   return { env, input, db };
 }
+
+test("cross-user and switched-company access cannot read, sync, or correct another scoped order", async () => {
+  const { env, input, db } = await failedCorrectionFixture();
+  const originalVoucher = db.prepare(`SELECT request_id, payload_json, sync_status
+    FROM offline_vouchers WHERE local_id = ?`).get(input.localId);
+  const originalRevisionCount = db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count;
+  const originalOutboxCount = db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count;
+  let verificationCalls = 0;
+  let uploadCalls = 0;
+  const service = correctionService(env.repository, async () => {
+    verificationCalls += 1;
+    throw new Error("Cross-scope correction reached reconciliation.");
+  }, []);
+  const syncService = loadSyncService(env, async () => {
+    uploadCalls += 1;
+    throw new Error("Cross-scope sync reached upload.");
+  });
+
+  env.setActiveUser("user-B");
+  await env.migrate("user-B");
+  env.state.auth.user._id = "user-B";
+  env.state.appMode.userId = "user-B";
+  assert.equal((await env.repository.listSaleOrderSyncRows("user-B", "company-A")).length, 0);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await syncService.syncPendingSaleOrders("user-B", "company-A"))),
+    { status: "complete", syncedCount: 0 },
+  );
+  await assert.rejects(
+    service.correctFailedOfflineSaleOrder("user-B", "company-A", input.localId, { items: [], additionalCharges: [] }),
+    /Only the latest active Failed Sale Order revision can be corrected/,
+  );
+
+  env.setActiveUser("user-A");
+  env.state.auth.user._id = "user-A";
+  env.state.appMode.userId = "user-A";
+  env.state.company.selectedCompany._id = "company-B";
+  env.state.appMode.companyId = "company-B";
+  assert.equal((await env.repository.listSaleOrderSyncRows("user-A", "company-B")).length, 0);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await syncService.syncPendingSaleOrders("user-A", "company-B"))),
+    { status: "complete", syncedCount: 0 },
+  );
+  await assert.rejects(
+    service.correctFailedOfflineSaleOrder("user-A", "company-B", input.localId, { items: [], additionalCharges: [] }),
+    /Only the latest active Failed Sale Order revision can be corrected/,
+  );
+
+  assert.equal(verificationCalls, 0);
+  assert.equal(uploadCalls, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, originalRevisionCount);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, originalOutboxCount);
+  assert.deepEqual({ ...db.prepare(`SELECT request_id, payload_json, sync_status
+    FROM offline_vouchers WHERE local_id = ?`).get(input.localId) }, { ...originalVoucher });
+
+  env.state.company.selectedCompany._id = "company-A";
+  env.state.appMode.companyId = "company-A";
+  const allowed = await service.getFailedOfflineSaleOrderForCorrection(
+    "user-A", "company-A", input.localId,
+  );
+  assert.equal(allowed.requestId, input.requestId);
+});
+
+test("one corrected voucher keeps a stable total through Failed, Pending, Uncertain, and Synced", async () => {
+  const { env, input, db } = await failedCorrectionFixture();
+  const summary = () => env.repository.getTransactionSyncSummary("user-A", "company-A");
+  assert.deepEqual(JSON.parse(JSON.stringify(await summary())), {
+    pending: 0,
+    synced: 0,
+    uncertain: 0,
+    needsAttention: 1,
+    saleOrderCount: 1,
+  });
+
+  const correction = correctionService(env.repository, async () => ({ status: 200, body: {
+    success: true, data: { outcome: "not_found", exists: false, transaction_type: "sale_order" },
+  } }), ["00000000-0000-4000-8000-000000000701", "00000000-0000-4000-8000-000000000702"]);
+  assert.equal((await correction.correctFailedOfflineSaleOrder(
+    "user-A", "company-A", input.localId, { items: [], additionalCharges: [] },
+  )).status, "corrected");
+  assert.deepEqual(JSON.parse(JSON.stringify(await summary())), {
+    pending: 1,
+    synced: 0,
+    uncertain: 0,
+    needsAttention: 0,
+    saleOrderCount: 1,
+  });
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_outbox WHERE operation = 'create'").get().count, 1);
+
+  const lost = loadSyncService(env, async () => { throw new Error("response lost"); });
+  assert.equal((await lost.syncPendingSaleOrders("user-A", "company-A")).reason, "upload_uncertain");
+  assert.deepEqual(JSON.parse(JSON.stringify(await summary())), {
+    pending: 0,
+    synced: 0,
+    uncertain: 1,
+    needsAttention: 0,
+    saleOrderCount: 1,
+  });
+  assert.equal((await env.repository.listSaleOrderSyncRows("user-A", "company-A"))[0].status, "uncertain");
+
+  const recovered = loadSyncService(env, async () => { throw new Error("unexpected upload"); },
+    async (_, payload) => verification("matched", payload, {
+      offline_voucher_id: input.localId,
+    }));
+  assert.equal((await recovered.syncPendingSaleOrders("user-A", "company-A")).syncedCount, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(await summary())), {
+    pending: 0,
+    synced: 1,
+    uncertain: 0,
+    needsAttention: 0,
+    saleOrderCount: 1,
+  });
+  assert.equal((await env.repository.listSaleOrderSyncRows("user-A", "company-A"))[0].status, "synced");
+});
 
 test("correction reconciles not_found then atomically supersedes the failed revision", async () => {
   const { env, input, db } = await failedCorrectionFixture();
@@ -1104,15 +1319,206 @@ test("correction reconciles not_found then atomically supersedes the failed revi
     .get(input.localId).count, 1);
 });
 
-test("correction marks matched, conflicting, and legacy failed revisions safe without creating a new job", async () => {
+test("multiple corrections retain frozen revisions and associate attempts with the correct revision", async () => {
+  const { env, input, db } = await failedCorrectionFixture();
+  const firstCorrection = correctionService(env.repository, async () => ({ status: 200, body: {
+    success: true, data: { outcome: "not_found", exists: false, transaction_type: "sale_order" },
+  } }), ["00000000-0000-4000-8000-000000000501", "00000000-0000-4000-8000-000000000502"]);
+  const firstResult = await firstCorrection.correctFailedOfflineSaleOrder(
+    "user-A", "company-A", input.localId, { items: [], additionalCharges: [] },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(firstResult)), {
+    status: "corrected",
+    requestId: "00000000-0000-4000-8000-000000000501",
+    revisionNumber: 2,
+  });
+
+  db.prepare("UPDATE offline_vouchers SET sync_status = 'failed' WHERE local_id = ?")
+    .run(input.localId);
+  db.prepare(`UPDATE sync_outbox SET status = 'failed', attempt_count = 1,
+    error_details = ? WHERE id = ?`)
+    .run('{"message":"revision 2 rejected"}', "00000000-0000-4000-8000-000000000502");
+  const frozenBeforeSecondCorrection = db.prepare(`SELECT revision_number, payload_json
+    FROM offline_submission_revisions ORDER BY revision_number`).all().map((row) => ({ ...row }));
+
+  const secondCorrection = correctionService(env.repository, async () => ({ status: 200, body: {
+    success: true, data: { outcome: "not_found", exists: false, transaction_type: "sale_order" },
+  } }), ["00000000-0000-4000-8000-000000000503", "00000000-0000-4000-8000-000000000504"]);
+  const secondResult = await secondCorrection.correctFailedOfflineSaleOrder(
+    "user-A", "company-A", input.localId, { items: [], additionalCharges: [] },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(secondResult)), {
+    status: "corrected",
+    requestId: "00000000-0000-4000-8000-000000000503",
+    revisionNumber: 3,
+  });
+
+  const revisions = db.prepare(`SELECT outbox_id, voucher_local_id, request_id, payload_json,
+    status, attempt_count, active, revision_number
+    FROM offline_submission_revisions ORDER BY revision_number`).all().map((row) => ({ ...row }));
+  assert.equal(revisions.length, 3);
+  assert.deepEqual(revisions.map((revision) => revision.request_id), [
+    input.requestId,
+    "00000000-0000-4000-8000-000000000501",
+    "00000000-0000-4000-8000-000000000503",
+  ]);
+  assert.equal(new Set(revisions.map((revision) => revision.request_id)).size, 3);
+  assert.equal(revisions[0].payload_json, input.payloadJson);
+  assert.deepEqual(revisions.map((revision) => revision.voucher_local_id), [
+    input.localId, input.localId, input.localId,
+  ]);
+  for (const revision of revisions) {
+    const payload = JSON.parse(revision.payload_json);
+    assert.equal(payload.offline_voucher_id, input.localId);
+    assert.equal(payload.offline_created_at, "2026-11-11T10:00:00.000Z");
+  }
+  assert.deepEqual(revisions.slice(0, 2).map((revision) => ({
+    revision_number: revision.revision_number,
+    payload_json: revision.payload_json,
+  })), frozenBeforeSecondCorrection);
+  assert.deepEqual(revisions.map((revision) => revision.active), [0, 0, 1]);
+  assert.deepEqual(revisions.map((revision) => revision.attempt_count), [1, 1, 0]);
+
+  const outboxes = db.prepare(`SELECT id, operation, status FROM sync_outbox
+    WHERE voucher_local_id = ? ORDER BY created_at, id`).all(input.localId).map((row) => ({ ...row }));
+  assert.equal(outboxes.length, 3);
+  assert.equal(outboxes.filter((outbox) => outbox.operation === "create").length, 1);
+  assert.deepEqual(outboxes.filter((outbox) => outbox.operation === "superseded").map((outbox) => outbox.status),
+    ["superseded", "superseded"]);
+
+  const attempts = db.prepare(`SELECT r.revision_number, a.attempt_number, a.time_is_estimated
+    FROM offline_submission_revisions r
+    JOIN offline_submission_attempts a ON a.outbox_id = r.outbox_id
+    ORDER BY r.revision_number, a.attempt_number`).all().map((row) => ({ ...row }));
+  assert.deepEqual(attempts, [
+    { revision_number: 1, attempt_number: 1, time_is_estimated: 0 },
+    { revision_number: 2, attempt_number: 1, time_is_estimated: 0 },
+  ]);
+
+  const uploadedRequestIds = [];
+  const syncService = loadSyncService(env, async (payload) => {
+    uploadedRequestIds.push(payload.request_id);
+    const response = confirmedResponse(payload);
+    response.body.data.saleOrder.offline_voucher_id = payload.offline_voucher_id;
+    return response;
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await syncService.syncPendingSaleOrders("user-A", "company-A"))),
+    { status: "complete", syncedCount: 1 },
+  );
+  assert.deepEqual(uploadedRequestIds, ["00000000-0000-4000-8000-000000000503"]);
+  const attemptsAfterSync = db.prepare(`SELECT r.revision_number, a.attempt_number
+    FROM offline_submission_revisions r
+    JOIN offline_submission_attempts a ON a.outbox_id = r.outbox_id
+    ORDER BY r.revision_number, a.attempt_number`).all().map((row) => ({ ...row }));
+  assert.deepEqual(attemptsAfterSync, [
+    { revision_number: 1, attempt_number: 1 },
+    { revision_number: 2, attempt_number: 1 },
+    { revision_number: 3, attempt_number: 1 },
+  ]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions WHERE active = 1").get().count, 1);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM sync_outbox
+    WHERE voucher_local_id = ? AND operation = 'create'`).get(input.localId).count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
+});
+
+test("failed correction activation rolls back every revision, voucher, and outbox change", async () => {
+  const { env, input, db } = await failedCorrectionFixture();
+  const before = {
+    vouchers: db.prepare("SELECT * FROM offline_vouchers ORDER BY local_id").all().map((row) => ({ ...row })),
+    outboxes: db.prepare("SELECT * FROM sync_outbox ORDER BY id").all().map((row) => ({ ...row })),
+    revisions: db.prepare("SELECT * FROM offline_submission_revisions ORDER BY outbox_id").all().map((row) => ({ ...row })),
+    attempts: db.prepare("SELECT * FROM offline_submission_attempts ORDER BY outbox_id, attempt_number").all().map((row) => ({ ...row })),
+  };
+  env.setFailOutboxUpdate(true);
+  const service = correctionService(env.repository, async () => ({ status: 200, body: {
+    success: true, data: { outcome: "not_found", exists: false, transaction_type: "sale_order" },
+  } }), ["00000000-0000-4000-8000-000000000601", "00000000-0000-4000-8000-000000000602"]);
+
+  await assert.rejects(
+    service.correctFailedOfflineSaleOrder(
+      "user-A", "company-A", input.localId, { items: [], additionalCharges: [] },
+    ),
+    /outbox update failed/,
+  );
+
+  const after = {
+    vouchers: db.prepare("SELECT * FROM offline_vouchers ORDER BY local_id").all().map((row) => ({ ...row })),
+    outboxes: db.prepare("SELECT * FROM sync_outbox ORDER BY id").all().map((row) => ({ ...row })),
+    revisions: db.prepare("SELECT * FROM offline_submission_revisions ORDER BY outbox_id").all().map((row) => ({ ...row })),
+    attempts: db.prepare("SELECT * FROM offline_submission_attempts ORDER BY outbox_id, attempt_number").all().map((row) => ({ ...row })),
+  };
+  assert.deepEqual(after, before);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions WHERE active = 1").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_outbox WHERE operation = 'create'").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
+});
+
+test("matched original submission becomes Synced without a new revision, identity, outbox job, or Create request", async () => {
   const matched = await failedCorrectionFixture();
-  const matchedService = correctionService(matched.env.repository, async () => ({ status: 200, body: {
-    success: true, data: { outcome: "matched", exists: true, transaction_type: "sale_order", id: "server-1",
-      voucher_number: "SO-1", request_id: "request-1", offline_voucher_id: matched.input.localId,
-      creation_source: "offline", offline_created_at: "2026-11-11T10:00:00.000Z", synced_at: "2026-11-12T10:00:00.000Z" },
-  } }), []);
-  assert.equal((await matchedService.correctFailedOfflineSaleOrder("user-A", "company-A", matched.input.localId, { items: [], additionalCharges: [] })).status, "synced");
-  assert.equal(matched.db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, "synced");
+  const originalVoucher = matched.db.prepare("SELECT * FROM offline_vouchers WHERE local_id = ?")
+    .get(matched.input.localId);
+  const originalOutbox = matched.db.prepare("SELECT * FROM sync_outbox WHERE id = ?")
+    .get(matched.input.outboxId);
+  const originalRevision = matched.db.prepare("SELECT * FROM offline_submission_revisions WHERE outbox_id = ?")
+    .get(matched.input.outboxId);
+  const verifyCalls = [];
+  let createCalls = 0;
+  const matchedService = correctionService(matched.env.repository, async (requestId, payload) => {
+    verifyCalls.push({ requestId, payload: JSON.parse(JSON.stringify(payload)) });
+    return { status: 200, body: {
+      success: true, data: { outcome: "matched", exists: true, transaction_type: "sale_order", id: "server-1",
+        voucher_number: "SO-1", request_id: "request-1", offline_voucher_id: matched.input.localId,
+        creation_source: "offline", offline_created_at: "2026-11-11T10:00:00.000Z", synced_at: "2026-11-12T10:00:00.000Z" },
+    } };
+  }, [], async () => { createCalls += 1; });
+
+  const result = await matchedService.correctFailedOfflineSaleOrder(
+    "user-A", "company-A", matched.input.localId, { items: [], additionalCharges: [] },
+  );
+
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { status: "synced" });
+  assert.deepEqual(verifyCalls, [{
+    requestId: originalVoucher.request_id,
+    payload: JSON.parse(originalVoucher.payload_json),
+  }]);
+  assert.equal(createCalls, 0);
+
+  const savedVoucher = matched.db.prepare(`SELECT local_id, request_id, payload_json, sync_status,
+      server_id, server_voucher_number, synced_at
+    FROM offline_vouchers WHERE local_id = ?`).get(matched.input.localId);
+  assert.deepEqual(JSON.parse(JSON.stringify(savedVoucher)), {
+    local_id: originalVoucher.local_id,
+    request_id: originalVoucher.request_id,
+    payload_json: originalVoucher.payload_json,
+    sync_status: "synced",
+    server_id: "server-1",
+    server_voucher_number: "SO-1",
+    synced_at: "2026-11-12T10:00:00.000Z",
+  });
+  assert.equal(matched.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions WHERE voucher_local_id = ?")
+    .get(matched.input.localId).count, 1);
+  assert.equal(matched.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox WHERE voucher_local_id = ?")
+    .get(matched.input.localId).count, 1);
+
+  const savedRevision = matched.db.prepare("SELECT * FROM offline_submission_revisions WHERE outbox_id = ?")
+    .get(matched.input.outboxId);
+  assert.equal(savedRevision.outbox_id, originalRevision.outbox_id);
+  assert.equal(savedRevision.request_id, originalRevision.request_id);
+  assert.equal(savedRevision.revision_number, originalRevision.revision_number);
+  assert.equal(savedRevision.active, originalRevision.active);
+  const savedOutbox = matched.db.prepare("SELECT id, voucher_local_id, operation, status, attempt_count FROM sync_outbox WHERE id = ?")
+    .get(matched.input.outboxId);
+  assert.deepEqual(JSON.parse(JSON.stringify(savedOutbox)), {
+    id: originalOutbox.id,
+    voucher_local_id: originalOutbox.voucher_local_id,
+    operation: originalOutbox.operation,
+    status: "synced",
+    attempt_count: originalOutbox.attempt_count,
+  });
+});
+
+test("correction keeps conflicting failed revisions safe without creating a new job", async () => {
 
   const conflicting = await failedCorrectionFixture();
   const conflictService = correctionService(conflicting.env.repository, async () => ({ status: 200, body: {
@@ -1120,14 +1526,38 @@ test("correction marks matched, conflicting, and legacy failed revisions safe wi
   } }), []);
   assert.equal((await conflictService.correctFailedOfflineSaleOrder("user-A", "company-A", conflicting.input.localId, { items: [], additionalCharges: [] })).status, "manual_review");
   assert.equal(conflicting.db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status, "manual_review");
+});
 
+test("legacy Failed correction preserves its frozen identity and cannot create a corrected revision", async () => {
   const legacy = await failedCorrectionFixture({ payloadJson: JSON.stringify({ request_id: "request-1", cmp_id: "company-A",
     creation_source: "offline", offline_created_at: "2026-11-11T10:00:00.000Z", items: [] }) });
+  const originalVoucher = legacy.db.prepare("SELECT request_id, payload_json FROM offline_vouchers").get();
+  const originalRevision = legacy.db.prepare(`SELECT outbox_id, request_id, payload_json,
+    revision_number FROM offline_submission_revisions`).get();
   const legacyService = correctionService(legacy.env.repository, async () => ({ status: 200, body: {
     success: true, data: { outcome: "not_found", exists: false, transaction_type: "sale_order" },
   } }), []);
   const legacyResult = await legacyService.correctFailedOfflineSaleOrder("user-A", "company-A", legacy.input.localId, { items: [], additionalCharges: [] });
   assert.deepEqual(JSON.parse(JSON.stringify(legacyResult)), { status: "manual_review", reason: "legacy_identity" });
+  const savedVoucher = legacy.db.prepare("SELECT request_id, payload_json, sync_status FROM offline_vouchers").get();
+  assert.deepEqual({ ...savedVoucher }, {
+    request_id: originalVoucher.request_id,
+    payload_json: originalVoucher.payload_json,
+    sync_status: "manual_review",
+  });
+  const savedRevision = legacy.db.prepare(`SELECT outbox_id, request_id, payload_json, status,
+    active, revision_number FROM offline_submission_revisions`).get();
+  assert.deepEqual({ ...savedRevision }, {
+    outbox_id: originalRevision.outbox_id,
+    request_id: originalRevision.request_id,
+    payload_json: originalRevision.payload_json,
+    status: "manual_review",
+    active: 1,
+    revision_number: originalRevision.revision_number,
+  });
+  assert.equal(legacy.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, 1);
+  assert.equal(legacy.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions WHERE active = 1").get().count, 1);
+  assert.equal(legacy.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, 1);
   assert.equal(legacy.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox WHERE operation = 'create'").get().count, 1);
 });
 
@@ -1295,4 +1725,29 @@ test("correction feedback only confirms the SQLite outcome", () => {
     type: "error",
     message: "We couldn't confirm whether your order was saved. Please check its status.",
   });
+});
+
+test("correction UI shows the already-saved message for a matched original submission", () => {
+  const feedback = loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrectionFeedback.service.ts", {});
+  const editSource = readFileSync(new URL("../src/app/sale-order-edit.tsx", import.meta.url), "utf8");
+
+  assert.equal(
+    feedback.correctionToastMessages.alreadySaved,
+    "This order is already saved on the server.",
+  );
+  assert.match(editSource, /if \(correction\.status === "synced"\) \{\s*feedback = \{\s*type: "success" as const,\s*message: correctionToastMessages\.alreadySaved\s*\};/);
+});
+
+test("every correction outcome invalidates Sync and dashboard query data", () => {
+  const editSource = readFileSync(new URL("../src/app/sale-order-edit.tsx", import.meta.url), "utf8");
+  const correctionStart = editSource.indexOf("if (isCorrection) {");
+  const correctionEnd = editSource.indexOf("if (isOffline) {", correctionStart);
+  const correctionBlock = editSource.slice(correctionStart, correctionEnd);
+
+  assert.match(correctionBlock, /correctFailedOfflineSaleOrder\(/);
+  assert.match(correctionBlock, /invalidateQueries\(\{ queryKey: \["offline-vouchers"\] \}\)/);
+  assert.match(correctionBlock, /invalidateQueries\(\{ queryKey: \["transaction-sync"\] \}\)/);
+  assert.match(correctionBlock, /invalidateTodayTransactions\(queryClient, companyId\)/);
+  assert.ok(correctionBlock.indexOf("correctFailedOfflineSaleOrder(") <
+    correctionBlock.indexOf('queryKey: ["transaction-sync"]'));
 });
