@@ -14,6 +14,7 @@ import {
   getCurrentAuthGeneration,
   isCurrentAuthGeneration,
   startAuthSession,
+  waitForSaleOrderSyncCleanup,
 } from "@/services/authSessionGeneration";
 import {
   LEGACY_SELECTED_COMPANY_KEY,
@@ -351,10 +352,7 @@ export const persistAuth =
 // its request generation so a delayed old response cannot end a newer login.
 export const logoutAuth =
   (expectedGeneration?: number): AppThunk =>
-  async (dispatch, getState) => {
-    // A manual logout cannot close the SQLite connection during an upload.
-    if (expectedGeneration === undefined && getState().transactionSync.isRunning)
-      return;
+  async (dispatch) => {
     if (
       expectedGeneration !== undefined &&
       !isCurrentAuthGeneration(expectedGeneration)
@@ -363,14 +361,15 @@ export const logoutAuth =
     // A pending login response must not sign in after the user logs out.
     latestLoginAttempt += 1;
     const logoutGeneration = endAuthSession();
+    // Revoke UI access now. Saved credentials remain only until the in-flight
+    // sync has committed its local recovery and the connection can close.
+    clearInMemoryAuth(dispatch);
+    dispatch(finishHydration());
     await queueAuthChange(logoutGeneration, async () => {
+      await waitForSaleOrderSyncCleanup();
       await releaseOfflineDatabase();
       if (!isCurrentAuthGeneration(logoutGeneration)) return;
       await clearStoredAuthData();
-      if (isCurrentAuthGeneration(logoutGeneration)) {
-        clearInMemoryAuth(dispatch);
-        dispatch(finishHydration());
-      }
     });
   };
 

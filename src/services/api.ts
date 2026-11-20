@@ -8,6 +8,7 @@ import {
   attachAuthGeneration,
   finishUnauthorizedLogout,
   getCurrentAuthGeneration,
+  hasActiveSaleOrderSyncCleanup,
   isCurrentAuthGeneration,
   shouldStartUnauthorizedLogout,
   type AuthGenerationRequestMetadata,
@@ -87,6 +88,7 @@ api.interceptors.response.use(
         requestGeneration,
       )
     ) {
+      let cleanupIsDeferred = false;
       try {
         /*
          * Remove cached products, customers, companies,
@@ -103,9 +105,18 @@ api.interceptors.response.use(
          * - voucher draft
          * - Redux authentication state
          */
-        await store.dispatch(logoutAuth(requestGeneration));
+        const logout = Promise.resolve(store.dispatch(logoutAuth(requestGeneration)));
+        if (hasActiveSaleOrderSyncCleanup()) {
+          // Let the sync catch its 401 before logout closes SQLite. Session
+          // invalidation above is synchronous; logout still owns cleanup.
+          void logout.finally(() => finishUnauthorizedLogout(requestGeneration))
+            .catch(() => undefined);
+          cleanupIsDeferred = true;
+          return Promise.reject(error);
+        }
+        await logout;
       } finally {
-        finishUnauthorizedLogout(requestGeneration);
+        if (!cleanupIsDeferred) finishUnauthorizedLogout(requestGeneration);
       }
     }
 

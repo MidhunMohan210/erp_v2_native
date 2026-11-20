@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
-import { withOfflineDatabase } from "@/offline/database/database";
+import { withOfflineDatabase, withOfflineSyncRecoveryDatabase } from "@/offline/database/database";
 import { readOfflineAuthorization } from "@/services/offlineAuthorization.service";
 import { store } from "@/store";
 import { canEditUnattemptedOfflineSaleOrder } from "./offlineSaleOrderEligibility";
@@ -114,6 +114,7 @@ export type FailedSaleOrderRevision = {
   expectedUpdatedAt: string;
   revisionNumber: number;
   attemptCount: number;
+  errorDetails: string | null;
 };
 
 export type ActivateCorrectedSaleOrderRevisionInput = {
@@ -514,7 +515,7 @@ export async function getFailedSaleOrderRevisionForCorrection(
       displaySnapshotJson: row.display_snapshot_json, voucherDate: row.voucher_date,
       amount: row.amount, originalOfflineCreatedAt: row.created_at,
       expectedUpdatedAt: row.updated_at, revisionNumber: row.revision_number,
-      attemptCount: row.attempt_count,
+      attemptCount: row.attempt_count, errorDetails: row.error_details,
     };
   });
 }
@@ -796,7 +797,7 @@ export async function recoverClaimedSaleOrderAfterAccessChange(
   job: SaleOrderSyncJob,
   errorDetails: string,
 ): Promise<void> {
-  await withOfflineDatabase(job.userId, async (database) => {
+  await withOfflineSyncRecoveryDatabase(job.userId, async (database) => {
     await database.withTransactionAsync(async () => {
       const now = new Date().toISOString();
       const voucher = await database.runAsync(
@@ -814,12 +815,13 @@ export async function recoverClaimedSaleOrderAfterAccessChange(
         errorDetails, now, job.outboxId, job.localId,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during access recovery.");
+      const accessEvent = eventInputFromStoredError(errorDetails, "access_failure",
+        "Sign in and confirm company access before syncing this order.",
+        job.attemptCount + 1);
       await insertSaleOrderSyncEvent(database, job.localId, job.outboxId, {
-        eventType: "access_failure",
-        message: "Sign in and confirm company access before syncing this order.",
-        category: "access_required",
-        submissionOutcome: "definite_rejection",
-        attemptNumber: job.attemptCount + 1,
+        ...accessEvent,
+        category: accessEvent.category ?? "access_required",
+        submissionOutcome: accessEvent.submissionOutcome ?? "definite_rejection",
       }, now);
     });
   });
@@ -829,7 +831,7 @@ export async function recordSaleOrderSyncEvent(
   job: SaleOrderSyncJob,
   input: SaleOrderEventInput,
 ): Promise<void> {
-  await withOfflineDatabase(job.userId, async (database) => {
+  await withOfflineSyncRecoveryDatabase(job.userId, async (database) => {
     const revision = await database.getFirstAsync<{ outbox_id: string }>(
       `SELECT r.outbox_id FROM offline_submission_revisions r
        JOIN offline_vouchers v ON v.local_id = r.voucher_local_id
@@ -848,6 +850,7 @@ export async function recordSaleOrderSyncEvent(
 export async function markSaleOrderManualReview(
   job: SaleOrderSyncJob,
   errorDetails: string,
+  eventType?: "reconciliation_not_found",
 ): Promise<void> {
   if (!errorDetails.trim()) throw new Error("Manual review details are required.");
   const isPending = job.voucherSyncStatus === "pending" &&
@@ -880,9 +883,11 @@ export async function markSaleOrderManualReview(
       if (isUncertain) {
         const outcome = reconciliationOutcome(errorDetails);
         await insertSaleOrderSyncEvent(database, job.localId, job.outboxId, {
-          eventType: outcome === "conflicting"
-            ? "reconciliation_conflict" : "reconciliation_unverifiable",
-          message: outcome === "conflicting"
+          eventType: eventType ?? (outcome === "conflicting"
+            ? "reconciliation_conflict" : "reconciliation_unverifiable"),
+          message: eventType === "reconciliation_not_found"
+            ? "The saved request was not found after the permitted retry. Contact support for help."
+            : outcome === "conflicting"
             ? "The server record conflicts with this saved order. Contact support before making changes."
             : "The server could not safely verify this order. Contact support for help.",
           attemptNumber: job.attemptCount,

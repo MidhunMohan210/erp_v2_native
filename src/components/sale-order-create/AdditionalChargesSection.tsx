@@ -7,7 +7,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { Check, ChevronRight, ReceiptText, X } from "lucide-react-native";
+import { Check, ChevronRight, ReceiptText, Trash2, X } from "lucide-react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -21,6 +21,7 @@ import type {
 import type { SaleTaxType } from "@/types/voucher";
 import {
   calculateAdditionalCharge,
+  chargeMatchesMaster,
   createAdditionalCharge,
 } from "@/utils/additionalCharge";
 import { calculateSaleOrderChargePreview } from "@/utils/saleOrderFinancial";
@@ -35,6 +36,7 @@ type AdditionalChargesSectionProps = {
   totals: SaleOrderAdditionalChargeTotals;
   disabled?: boolean;
   useSaleOrderCalculation?: boolean;
+  showUnavailableSelected?: boolean;
   onSave: (charges: SaleOrderAdditionalCharge[]) => void;
 };
 
@@ -92,6 +94,7 @@ export function AdditionalChargesSection({
   // }
   disabled = false,
   useSaleOrderCalculation = false,
+  showUnavailableSelected = false,
   onSave,
 }: AdditionalChargesSectionProps) {
   const insets = useSafeAreaInsets();
@@ -104,6 +107,18 @@ export function AdditionalChargesSection({
   );
   const offlineCharges = useOfflineSaleOrderAdditionalCharges(offlineUserId ?? "", companyId, isOpen && hasItems && Boolean(offlineUserId));
   const chargesQuery = offlineUserId ? offlineCharges : onlineCharges;
+  const availableMasters = useMemo(
+    () => chargesQuery.data ?? [],
+    [chargesQuery.data],
+  );
+  const unavailableDraftCharges = useMemo(
+    () => showUnavailableSelected
+      ? draftCharges.filter((charge) =>
+          !availableMasters.some((master) => chargeMatchesMaster(charge, master)),
+        )
+      : [],
+    [availableMasters, draftCharges, showUnavailableSelected],
+  );
 
   useEffect(() => {
     setIsOpen(false);
@@ -279,14 +294,47 @@ export function AdditionalChargesSection({
                     </Text>
                   </Pressable>
                 </View>
-              ) : (chargesQuery.data ?? []).length === 0 ? (
-                <View className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-6">
-                  <Text className="text-center text-[12px] text-slate-500">
-                    No additional charges are available for this company.
-                  </Text>
-                </View>
               ) : (
-                (chargesQuery.data ?? []).map((master) => {
+                <>
+                  {unavailableDraftCharges.map((charge) => (
+                    <View
+                      key={`unavailable-${charge._id}`}
+                      className="mb-3 rounded-2xl border border-rose-200 bg-rose-50 p-4"
+                    >
+                      <View className="flex-row items-start">
+                        <View className="flex-1 pr-3">
+                          <Text className="text-[14px] font-extrabold text-rose-900">
+                            {charge.option || "Additional Charge"}
+                          </Text>
+                          <Text className="mt-1 text-[11px] font-semibold leading-4 text-rose-700">
+                            Unavailable · Remove this saved charge or select a current charge below.
+                          </Text>
+                          <Text className="mt-2 text-[12px] text-rose-900">
+                            Saved impact: {formatMoney(charge.finalValue)}
+                          </Text>
+                        </View>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove unavailable charge ${charge.option}`}
+                          onPress={() => setDraftCharges((current) =>
+                            current.filter((item) => item._id !== charge._id))}
+                          className="h-9 w-9 items-center justify-center rounded-full bg-rose-100"
+                        >
+                          <Trash2 color="#be123c" size={17} strokeWidth={2.2} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+
+                  {availableMasters.length === 0 && unavailableDraftCharges.length === 0 ? (
+                    <View className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-6">
+                      <Text className="text-center text-[12px] text-slate-500">
+                        No additional charges are available for this company.
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {availableMasters.map((master) => {
                   const selected = findSelectedCharge(
                     draftCharges,
                     master,
@@ -373,7 +421,8 @@ export function AdditionalChargesSection({
                       ) : null}
                     </View>
                   );
-                })
+                  })}
+                </>
               )}
             </KeyboardAwareScrollView>
 

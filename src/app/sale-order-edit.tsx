@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
 import NetInfo, { type NetInfoState } from "@react-native-community/netinfo";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,17 +21,24 @@ import { VoucherCreateHeader } from "@/components/voucher-create/VoucherCreateHe
 import { VoucherPartyModal } from "@/components/voucher-create/VoucherPartyModal";
 import { VoucherPartySelector } from "@/components/voucher-create/VoucherPartySelector";
 import { VoucherSeriesSelector } from "@/components/voucher-create/VoucherSeriesSelector";
+import { VoucherSeriesModal } from "@/components/voucher-create/VoucherSeriesModal";
 import { VoucherSubmitFooter } from "@/components/voucher-create/VoucherSubmitFooter";
 import {
   saleOrderQueryKeys,
   useSaleOrderDetailQuery,
 } from "@/hooks/queries/saleOrderQueries";
-import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
+import {
+  invalidateTodayTransactions,
+  useVoucherSeriesListQuery,
+} from "@/hooks/queries/voucherQueries";
+import { useAdditionalChargeListQuery } from "@/hooks/queries/additionalChargeQueries";
 import { getOfflineSaleOrderForEdit, saveOfflineSaleOrderEdit } from "@/offline/vouchers/offlineSaleOrderEdit.service";
 import { correctFailedOfflineSaleOrder, getFailedOfflineSaleOrderForCorrection } from "@/offline/vouchers/offlineSaleOrderCorrection.service";
 import {
   checkCorrectionCustomer,
+  getUnavailableCorrectionCharges,
   validateCorrectionCustomerBeforeSubmit,
+  validateCorrectionMastersBeforeSubmit,
 } from "@/offline/vouchers/offlineSaleOrderCorrectionValidation.service";
 import {
   checkCorrectionBackendReachability,
@@ -64,10 +71,12 @@ import {
   setVoucherItems,
   setVoucherParty,
   setVoucherPriceLevel,
+  setVoucherSeries,
   updateVoucherItem,
 } from "@/store/voucherDraftSlice";
 import type { PriceLevel } from "@/types/product";
 import type { Party } from "@/types/party";
+import type { VoucherSeriesItem } from "@/types/voucher";
 import type {
   SaleOrderDespatchDetails,
   SaleOrderItem,
@@ -146,6 +155,7 @@ export default function SaleOrderEditScreen() {
   const [isCheckingCorrectionConnectivity, setIsCheckingCorrectionConnectivity] = useState(false);
   const isOfflineSavingRef = useRef(false);
   const [isDespatchModalOpen, setIsDespatchModalOpen] = useState(false);
+  const [isSeriesModalOpen, setIsSeriesModalOpen] = useState(false);
   const [isPartyModalOpen, setIsPartyModalOpen] = useState(false);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
   const [editingItemId, setEditingItemId] = useState("");
@@ -176,6 +186,24 @@ export default function SaleOrderEditScreen() {
     retry: false,
     staleTime: 0,
   });
+  const correctionSeriesQuery = useVoucherSeriesListQuery(
+    companyId, "saleOrder", isCorrection && masterMode === "online",
+  );
+  const correctionChargeQuery = useAdditionalChargeListQuery(
+    companyId, isCorrection && masterMode === "online",
+  );
+  const correctionSeries = useMemo(
+    () => correctionSeriesQuery.data?.series ?? [],
+    [correctionSeriesQuery.data],
+  );
+  const correctionFailureCode = correctionQuery.data?.failureCode ?? null;
+  const canReplaceCorrectionSeries = isCorrection &&
+    correctionFailureCode === "SALE_ORDER_SERIES_UNAVAILABLE";
+  const correctionSeriesIsInvalid = isCorrection && correctionSeriesQuery.isSuccess &&
+    !correctionSeries.some((item) => item._id === voucherDraft.selectedSeries?._id);
+  const unavailableCorrectionCharges = isCorrection && correctionChargeQuery.isSuccess
+    ? getUnavailableCorrectionCharges(voucherDraft, correctionChargeQuery.data ?? [])
+    : [];
   const correctionConnectionUnavailable = correctionNetworkOnline !== true ||
     correctionConnectivity !== "available";
   const saleOrder = isCorrection ? correctionQuery.data?.saleOrder : isOffline ? offlineEditQuery.data?.saleOrder : saleOrderQuery.data;
@@ -355,6 +383,17 @@ export default function SaleOrderEditScreen() {
           await requireCorrectionBackendReachability(companyId);
           // Always validate again at submit time; the query result may be stale.
           await validateCorrectionCustomerBeforeSubmit(companyId, voucherDraft);
+          const [freshSeries, freshCharges] = await Promise.all([
+            correctionSeriesQuery.refetch(), correctionChargeQuery.refetch(),
+          ]);
+          if (freshSeries.isError || freshCharges.isError) {
+            throw new Error("Current voucher series and additional charges could not be validated.");
+          }
+          validateCorrectionMastersBeforeSubmit(
+            voucherDraft,
+            freshSeries.data?.series ?? [],
+            freshCharges.data ?? [],
+          );
           const correction = await correctFailedOfflineSaleOrder(userId, companyId, saleOrderId, voucherDraft);
           let feedback: CorrectionToast;
           if (correction.status === "synced") {
@@ -610,17 +649,38 @@ export default function SaleOrderEditScreen() {
           transactionDate={voucherDraft.transactionDate}
           onTransactionDateChange={(date) => dispatch(setVoucherDate(date))}
         >
-          <VoucherSeriesSelector
-            selectedSeries={voucherDraft.selectedSeries!}
-            displayNumber={saleOrder.voucher_number}
-            disabled
-            onPress={() => undefined}
-          />
+          {voucherDraft.selectedSeries ? (
+            <VoucherSeriesSelector
+              selectedSeries={voucherDraft.selectedSeries}
+              displayNumber={canReplaceCorrectionSeries ? undefined : saleOrder.voucher_number}
+              disabled={!canReplaceCorrectionSeries || correctionSeriesQuery.isLoading ||
+                correctionSeriesQuery.isError || correctionSeries.length === 0}
+              onPress={() => setIsSeriesModalOpen(true)}
+            />
+          ) : (
+            <Text className="py-4 text-[12px] text-slate-500">
+              Loading saved voucher series...
+            </Text>
+          )}
         </VoucherCreateHeader>
         {isCorrection ? (
           <View className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
             <Text className="text-[12px] leading-5 text-amber-900">
               Current customers, products, and charges are loaded from the server. If a saved selection is missing or inactive, replace it before submitting.
+            </Text>
+          </View>
+        ) : null}
+        {correctionSeriesIsInvalid ? (
+          <View className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2">
+            <Text className="text-[12px] font-semibold leading-5 text-rose-800">
+              The saved voucher series is unavailable. Select another series before submitting.
+            </Text>
+          </View>
+        ) : null}
+        {unavailableCorrectionCharges.length > 0 ? (
+          <View className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2">
+            <Text className="text-[12px] font-semibold leading-5 text-rose-800">
+              {unavailableCorrectionCharges.length} saved charge{unavailableCorrectionCharges.length === 1 ? " is" : "s are"} unavailable. Open Additional charges and remove or replace {unavailableCorrectionCharges.length === 1 ? "it" : "them"}.
             </Text>
           </View>
         ) : null}
@@ -655,7 +715,7 @@ export default function SaleOrderEditScreen() {
         {isCorrection && correctionCustomerQuery.isError ? (
           <View className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
             <Text className="text-[12px] font-semibold leading-5 text-amber-900">
-              We couldn't validate this customer. Check your internet connection and try again.
+              We could not validate this customer. Check your internet connection and try again.
             </Text>
           </View>
         ) : null}
@@ -690,6 +750,7 @@ export default function SaleOrderEditScreen() {
             taxType={voucherDraft.taxType}
             selectedCharges={voucherDraft.additionalCharges}
             totals={voucherDraft.additionalChargeTotals}
+            showUnavailableSelected={isCorrection}
             onSave={(charges) =>
               dispatch(setVoucherAdditionalCharges(charges))
             }
@@ -729,7 +790,10 @@ export default function SaleOrderEditScreen() {
         disabled={isUpdateDisabled || isOfflineSaving || (isCorrection && (
           masterMode !== "online" || correctionCustomerQuery.isFetching ||
           correctionConnectionUnavailable || isCheckingCorrectionConnectivity ||
-          correctionCustomerQuery.isError || correctionCustomerQuery.data?.isValid === false
+          correctionCustomerQuery.isError || correctionCustomerQuery.data?.isValid === false ||
+          correctionSeriesQuery.isLoading || correctionSeriesQuery.isError ||
+          correctionChargeQuery.isLoading || correctionChargeQuery.isError ||
+          correctionSeriesIsInvalid || unavailableCorrectionCharges.length > 0
         ))}
         onPress={handleUpdateSaleOrder}
       />
@@ -743,6 +807,21 @@ export default function SaleOrderEditScreen() {
           setIsDespatchModalOpen(false);
         }}
       />
+
+      {isCorrection && voucherDraft.selectedSeries ? (
+        <VoucherSeriesModal
+          visible={isSeriesModalOpen}
+          voucherLabel="Sale Order"
+          series={correctionSeries}
+          selectedSeries={voucherDraft.selectedSeries}
+          onClose={() => setIsSeriesModalOpen(false)}
+          onConfirm={(series: VoucherSeriesItem) => {
+            if (!correctionSeries.some((item) => item._id === series._id)) return;
+            dispatch(setVoucherSeries(series));
+            setIsSeriesModalOpen(false);
+          }}
+        />
+      ) : null}
 
       <VoucherPartyModal
         visible={isPartyModalOpen}

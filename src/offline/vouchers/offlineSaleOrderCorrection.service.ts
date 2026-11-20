@@ -11,6 +11,7 @@ import { prepareOfflineSaleOrderAttempt } from "@/offline/vouchers/offlineSaleOr
 import { getOfflineSaleOrderDetail } from "@/offline/vouchers/offlineSaleOrderRead.service";
 import { saleOrderService, type CreateSaleOrderPayload, type VerifySaleOrderResponse } from "@/services/saleOrder.service";
 import type { VoucherDraftState } from "@/store/voucherDraftSlice";
+import { storedSaleOrderErrorMetadata } from "@/offline/vouchers/saleOrderSyncErrorClassification";
 
 export type OfflineSaleOrderCorrectionResult =
   | { status: "corrected"; requestId: string; revisionNumber: number }
@@ -27,7 +28,8 @@ export async function getFailedOfflineSaleOrderForCorrection(
     getFailedSaleOrderRevisionForCorrection(userId, companyId, localId),
     getOfflineSaleOrderDetail(userId, companyId, localId, true),
   ]);
-  return { saleOrder: detail.saleOrder, requestId: revision.requestId };
+  const failureCode = storedSaleOrderErrorMetadata(revision.errorDetails).code;
+  return { saleOrder: detail.saleOrder, requestId: revision.requestId, failureCode };
 }
 
 type ConfirmedServerOrder = {

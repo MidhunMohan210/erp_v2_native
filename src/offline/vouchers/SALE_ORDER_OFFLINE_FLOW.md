@@ -300,3 +300,91 @@ The UI invalidates offline voucher, transaction-sync, and today-transaction
 queries only after this persisted-state read, before the toast and detail
 navigation. The user-facing Daybook status-check action is labelled **Check
 Order Status**; no reconciliation protocol or other button label changes.
+
+## E4-F1: Reconciliation outcomes that require manual review
+
+The manual Sync All screen verifies an Uncertain Sale Order with the frozen
+`request_id`, payload, and `offline_voucher_id`. A malformed verification
+response or a matched response without valid server identity now commits
+Manual Review for the voucher and outbox together with one
+`reconciliation_unverifiable` event. After the one permitted identical retry,
+a verified `not_found` commits Manual Review with one
+`reconciliation_not_found` event and sends no further Create request. A
+verification network failure remains Uncertain. The commit preserves the
+active revision, prior attempts, and earlier append-only events; a failed
+SQLite transaction leaves all three unchanged. Subsequent Sync All runs skip
+Manual Review, and the UI receives a Manual Review progress event only after
+the commit succeeds. The Sync screen and detail screen read that persisted
+status and the safe event message. The existing retry limit, FIFO order,
+idempotency identity, and development-only sync restriction remain in force.
+
+Web references: `frontend/src/api/services/saleOrder.service.js`,
+`frontend/src/hooks/mutations/useCreateSaleOrder.js`,
+`frontend/src/pages/sales/SaleOrderCreatePage.jsx`, and
+`frontend/src/pages/sales/SALE_ORDER_FRONTEND_FLOW.md` for Create payload and
+submission behavior; `backend/routes/saleOrder/saleOrderRoute.js`,
+`backend/controllers/saleOrderController.js`, and
+`backend/services/saleOrder.service.js` for verification outcomes. The web UI
+does not own this SQLite reconciliation flow, so its mobile status and event
+handling are intentionally native-specific.
+
+## E4-F2: Safe HTTP 401 sync recovery
+
+The Axios interceptor claims one automatic logout per authentication session.
+It invalidates the session generation and clears in-memory authentication as
+soon as the 401 arrives. An active Sale Order sync holds a short cleanup lease,
+so Axios can reject to its catch handler while logout waits to close SQLite
+and remove stored credentials. Ordinary SQLite reads are denied after Redux
+authentication is cleared; only the scoped sync recovery and event writes can
+use the still-authenticated connection during that lease. The lease ends in
+the sync service's `finally` block, including when recovery fails. Concurrent
+401 responses cannot start another logout. Manual logout uses the same wait;
+company changes during a claimed Create cannot commit a Synced result for the
+old context.
+
+For a Create 401, the repository atomically changes voucher and outbox from
+Syncing to Uncertain and appends an `access_failure` E3 event, retaining safe
+structured error metadata. A 401 during verification leaves the already
+Uncertain rows unchanged and appends the access event. If SQLite cleanup is
+interrupted, the committed Syncing claim remains; after reauthentication the
+next manual run converts it to Uncertain and verifies the frozen request
+before any retry. Only verified `not_found` permits the one identical retry.
+The frozen IDs, payload, revision, FIFO order, attempt cap, and development-only
+upload restriction are unchanged.
+
+Web references remain `frontend/src/api/services/saleOrder.service.js` and
+`frontend/src/hooks/mutations/useCreateSaleOrder.js` for the Create request,
+plus `backend/routes/saleOrder/saleOrderRoute.js`,
+`backend/controllers/saleOrderController.js`, and
+`backend/services/saleOrder.service.js` for request-ID verification. The
+Axios, SQLite, and logout coordination is specific to Native.
+
+## E4-F3: Failed correction series and charges
+
+The correction loader reads the structured error code from the active Failed
+revision. For `SALE_ORDER_SERIES_UNAVAILABLE`, the saved series stays visible
+and the existing series selector becomes editable. Its online query is scoped
+to the selected company and `saleOrder` voucher type. The form never selects a
+replacement automatically. Save & Submit remains blocked until the user picks
+a series that is present in the latest server response.
+
+Saved additional charges remain in the Redux correction draft even when their
+masters are absent. The charge sheet shows each missing selection as
+**Unavailable**, including multiple missing charges, with an explicit Remove
+action. Current masters remain available in the same picker. Removing or
+replacing a charge updates the draft through the existing reducer, which
+recalculates charge taxes, net impact, and final amount. A removed charge is
+therefore absent from the corrected Create payload. Before reconciliation, the
+screen refetches both series and charge masters and rejects stale or unavailable
+selections; no new request ID or revision exists until these checks pass.
+
+After verified `not_found`, correction still creates one new request ID and
+one active revision while preserving the logical voucher ID,
+`offline_voucher_id`, original `offline_created_at`, superseded revisions,
+FIFO order, and idempotency rules. Online Sale Order Edit keeps its locked
+series and existing update behavior. Web references:
+`frontend/src/components/TransactionHeader.jsx`,
+`frontend/src/components/VoucherSeriesModal.jsx`,
+`frontend/src/components/sales/create/AdditionalChargesSection.jsx`,
+`frontend/src/pages/sales/SaleOrderEditPage.jsx`, and
+`frontend/src/api/services/saleOrder.service.js`.

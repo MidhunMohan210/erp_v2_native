@@ -9,6 +9,16 @@ function toNumber(value: number | string | undefined): number {
   return Number(value) || 0;
 }
 
+export function chargeMatchesMaster(
+  charge: SaleOrderAdditionalCharge,
+  master: AdditionalChargeMaster,
+): boolean {
+  const chargeName = charge.option.trim().toLowerCase();
+  const masterName = master.name.trim().toLowerCase();
+  return charge.additionalChargeId === master._id || charge._id === master._id ||
+    chargeName === masterName;
+}
+
 export function calculateAdditionalCharge(
   charge: SaleOrderAdditionalCharge,
   taxType: SaleTaxType,

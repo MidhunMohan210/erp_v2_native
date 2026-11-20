@@ -235,6 +235,38 @@ test("Sale Order draft uses offline charge cess only in offline calculation mode
   assert.equal(state.additionalChargeTotals.finalAmount, onlineTotal);
 });
 
+test("removing unavailable charges recalculates the corrected Sale Order amount", () => {
+  const source = readFileSync(new URL("../src/store/voucherDraftSlice.ts", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const module = { exports: {} };
+  vm.runInNewContext(`(function(require, module, exports) { ${code} })`)(
+    (name) => {
+      if (name === "@reduxjs/toolkit") return require("@reduxjs/toolkit");
+      if (name === "@/utils/saleOrder") return { repriceSaleOrderItemForPriceLevel: (row) => row };
+      if (name === "@/utils/saleOrderFinancial") return nativeModule.exports;
+      throw new Error(`Unexpected import ${name}`);
+    }, module, module.exports,
+  );
+  const slice = module.exports;
+  let state = slice.default(undefined, slice.startVoucherDraft({
+    voucherType: "saleOrder", companyId: "company-1", transactionDate: "2026-11-20",
+    requestId: "request-1",
+  }));
+  state = slice.default(state, slice.setVoucherItems([item({ billedQty: 2, rate: 100 })]));
+  const baseAmount = state.itemTotals.itemTotal;
+  const deletedFreight = charge({ _id: "deleted-1", additionalChargeId: "deleted-1", value: "10" });
+  const deletedPacking = charge({ _id: "deleted-2", additionalChargeId: "deleted-2", value: "20" });
+  state = slice.default(state, slice.setVoucherAdditionalCharges([deletedFreight, deletedPacking]));
+  assert.equal(state.additionalCharges.length, 2);
+  assert.equal(state.additionalChargeTotals.finalAmount > baseAmount, true);
+  state = slice.default(state, slice.setVoucherAdditionalCharges([]));
+  assert.equal(state.additionalCharges.length, 0);
+  assert.equal(state.additionalChargeTotals.totalAdditionalCharge, 0);
+  assert.equal(state.additionalChargeTotals.finalAmount, baseAmount);
+});
+
 test("Price Level reprices every item, including a manual rate, and missing rates become zero", () => {
   const source = readFileSync(new URL("../src/utils/saleOrder.ts", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, {

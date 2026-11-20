@@ -26,6 +26,28 @@ let currentContextGeneration = 0;
  */
 let unauthorizedLogoutGeneration: number | null = null;
 
+// Logout may invalidate a session while a Sale Order request is in flight.
+// Its SQLite connection stays open until that request's local recovery finishes.
+let activeSaleOrderSync: Promise<void> | null = null;
+
+export function beginSaleOrderSyncCleanup(): () => void {
+  let finish = () => {};
+  const settled = new Promise<void>((resolve) => { finish = resolve; });
+  activeSaleOrderSync = settled;
+  return () => {
+    if (activeSaleOrderSync === settled) activeSaleOrderSync = null;
+    finish();
+  };
+}
+
+export function hasActiveSaleOrderSyncCleanup(): boolean {
+  return activeSaleOrderSync !== null;
+}
+
+export async function waitForSaleOrderSyncCleanup(): Promise<void> {
+  await activeSaleOrderSync;
+}
+
 export type AuthGenerationRequestMetadata = {
   /** Internal Axios metadata. This is never sent as an HTTP header. */
   __authGeneration?: number;

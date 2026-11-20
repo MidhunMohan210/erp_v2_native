@@ -17,6 +17,7 @@ function makeEnvironment() {
   const migrations = [{ version: 1, name: "ledger", up: async (db) => db.execAsync("CREATE TABLE _offline_migrations") }];
   let cipherEnabled = true;
   let openCount = 0;
+  let syncCleanupActive = false;
   const authState = { isOfflineSession: false, user: { _id: "A" }, offlineExpiresAt: null };
   const appModeState = { mode: "online", userId: "", companyId: "" };
   const companyState = { selectedCompany: null };
@@ -102,6 +103,7 @@ function makeEnvironment() {
       },
     },
     "react-native": { Platform: { OS: "android" } },
+    "@/services/authSessionGeneration": { hasActiveSaleOrderSyncCleanup: () => syncCleanupActive },
     "@/store": { store: { getState: () => ({
       auth: authState,
       appMode: appModeState,
@@ -129,9 +131,12 @@ function makeEnvironment() {
   function authenticate(userId) {
     keys.set("token", `session-${userId}`);
     keys.set("user", JSON.stringify({ _id: userId }));
+    authState.user = { _id: userId };
   }
 
-  return { files, keys, migrations, loadManager, identity, authenticate, authState, appModeState, companyState, clock, setCipherEnabled: (value) => { cipherEnabled = value; }, getOpenCount: () => openCount };
+  return { files, keys, migrations, loadManager, identity, authenticate, authState, appModeState, companyState, clock,
+    setSyncCleanupActive: (value) => { syncCleanupActive = value; },
+    setCipherEnabled: (value) => { cipherEnabled = value; }, getOpenCount: () => openCount };
 }
 
 test("creates an encrypted user file once and reopens it with the saved key", async () => {
@@ -188,6 +193,23 @@ test("revoked authentication cannot keep using an open connection", async () => 
   await database.activateOfflineDatabase("A");
   environment.keys.delete("token");
   await assert.rejects(database.withOfflineDatabase("A", async () => "data"), /Authentication is required/);
+  await database.closeOfflineDatabase();
+});
+
+test("logout blocks ordinary SQLite reads while an active sync finishes scoped recovery", async () => {
+  const environment = makeEnvironment();
+  environment.authenticate("A");
+  const database = environment.loadManager();
+  await database.activateOfflineDatabase("A");
+  environment.authState.user = null;
+  environment.setSyncCleanupActive(true);
+  await assert.rejects(database.withOfflineDatabase("A", async () => "private"),
+    /Authentication is required/);
+  assert.equal(await database.withOfflineSyncRecoveryDatabase("A", async () => "recovered"),
+    "recovered");
+  environment.setSyncCleanupActive(false);
+  await assert.rejects(database.withOfflineSyncRecoveryDatabase("A", async () => "private"),
+    /Authentication is required/);
   await database.closeOfflineDatabase();
 });
 

@@ -11,6 +11,9 @@ const authSource = readFileSync(new URL("../src/store/authSlice.ts", import.meta
 const generationSource = readFileSync(new URL("../src/services/authSessionGeneration.ts", import.meta.url), "utf8");
 const authorizationSource = readFileSync(new URL("../src/services/offlineAuthorization.service.ts", import.meta.url), "utf8");
 const hydrationSource = readFileSync(new URL("../src/components/store/StoreHydration.tsx", import.meta.url), "utf8");
+const apiSource = readFileSync(new URL("../src/services/api.ts", import.meta.url), "utf8");
+const syncSource = readFileSync(new URL("../src/offline/vouchers/offlineSaleOrderSync.service.ts", import.meta.url), "utf8");
+const classificationSource = readFileSync(new URL("../src/offline/vouchers/saleOrderSyncErrorClassification.ts", import.meta.url), "utf8");
 
 function deferred() {
   let resolve;
@@ -328,16 +331,170 @@ test("online login, verified restoration, user switch, and logout still work", a
   assert.equal(env.stored.has("token"), false);
 });
 
-test("manual logout waits for Transaction Sync, while auth failure can still end the session", async () => {
+test("manual logout revokes access immediately and closes SQLite after active sync cleanup", async () => {
   const env = makeEnvironment();
   await env.dispatch(env.auth.persistAuth(env.user("A"), "token-A"));
   env.setSyncRunning(true);
-  await env.dispatch(env.auth.logoutAuth());
-  assert.equal(env.getState().auth.isAuthenticated, true);
-  assert.equal(env.database.activeUser, "A");
-  const generation = env.generation.getCurrentAuthGeneration();
-  await env.dispatch(env.auth.logoutAuth(generation));
+  const finishSync = env.generation.beginSaleOrderSyncCleanup();
+  const logout = env.dispatch(env.auth.logoutAuth());
   assert.equal(env.getState().auth.isAuthenticated, false);
+  assert.equal(env.database.activeUser, "A");
+  finishSync();
+  await logout;
+  assert.equal(env.getState().auth.isAuthenticated, false);
+  assert.equal(env.database.activeUser, null);
+});
+
+test("Axios concurrent 401s keep the active sync database open for recovery, then reconcile after login", async () => {
+  const axios = require("axios");
+  for (const verifiedOutcome of ["matched", "not_found"]) {
+    const env = makeEnvironment();
+    const user = env.user("A");
+    await env.dispatch(env.auth.persistAuth(user, "token-A"));
+    env.dispatch({ type: "company/set", payload: { _id: "company-A" } });
+    env.setActiveMode({ mode: "online", userId: "A", companyId: "company-A" });
+    const api = loadTypeScript(apiSource, {
+      axios,
+      "@/constants/config": { CONFIG: { BASE_URL: "https://example.test" } },
+      "@/lib/queryClient": { queryClient: { clear: () => {} } },
+      "@/store": { store: { dispatch: env.dispatch, getState: env.getState } },
+      "@/store/authSlice": env.auth,
+      "@/services/authSessionGeneration": env.generation,
+    }).default;
+    const payload = {
+      request_id: "frozen-request", offline_voucher_id: "local-A", cmp_id: "company-A",
+      creation_source: "offline", offline_created_at: "2026-11-11T10:00:00.000Z",
+    };
+    const frozenJson = JSON.stringify(payload);
+    const job = { localId: "local-A", outboxId: "outbox-A", userId: "A",
+      companyId: "company-A", requestId: payload.request_id, payloadJson: frozenJson,
+      voucherStatus: "active", voucherSyncStatus: "pending", outboxStatus: "pending",
+      attemptCount: 0 };
+    const events = [];
+    let creates = 0;
+    let verifies = 0;
+    let authFailures = 0;
+    const seen = deferred();
+    const release401 = deferred();
+    api.defaults.adapter = async (config) => {
+      if (config.url === "/other") {
+        authFailures++;
+        if (authFailures === 2) seen.resolve();
+        await release401.promise;
+        throw { config, response: { status: 401, data: {} } };
+      }
+      if (config.url === "/api/sale-orders") {
+        creates++;
+        assert.equal(config.data, frozenJson);
+        if (creates === 1) {
+          authFailures++;
+          if (authFailures === 2) seen.resolve();
+          await release401.promise;
+          throw { config, response: { status: 401, data: {
+            code: "SALE_ORDER_ACCESS_REQUIRED", category: "access_required",
+            submission_outcome: "definite_rejection", message: "Sign in again.",
+          } } };
+        }
+        return { config, status: 201, statusText: "Created", headers: {}, data: {
+          success: true, idempotent_replay: false, data: { saleOrder: {
+            _id: "server-A", request_id: payload.request_id, cmp_id: payload.cmp_id,
+            offline_voucher_id: payload.offline_voucher_id, creation_source: "offline",
+            offline_created_at: payload.offline_created_at, voucher_number: "SO-1",
+            synced_at: "2026-11-17T12:00:00.000Z",
+          } },
+        } };
+      }
+      if (config.url === "/verify") {
+        verifies++;
+        assert.equal(config.data, frozenJson);
+        return { config, status: 200, statusText: "OK", headers: {}, data: {
+          success: true, data: {
+            outcome: verifiedOutcome, exists: verifiedOutcome === "matched",
+            transaction_type: "sale_order", request_id: payload.request_id,
+            id: "server-A", voucher_number: "SO-1", creation_source: "offline",
+            offline_voucher_id: payload.offline_voucher_id,
+            offline_created_at: payload.offline_created_at,
+            synced_at: "2026-11-17T12:00:00.000Z",
+          },
+        } };
+      }
+      throw new Error(`Unexpected request: ${config.url}`);
+    };
+    const repository = {
+      assertOnlineSaleOrderSyncAccess: async () => {
+        if (!env.getState().auth.isAuthenticated) throw new Error("logged out");
+      },
+      getNextSaleOrderSyncJob: async () =>
+        job.voucherSyncStatus === "synced" ? null : { ...job },
+      beginSaleOrderSyncAttempt: async (_job, retry) => {
+        assert.equal(job.voucherSyncStatus, retry ? "uncertain" : "pending");
+        job.voucherSyncStatus = "syncing";
+        job.outboxStatus = "syncing";
+        job.attemptCount++;
+      },
+      recoverClaimedSaleOrderAfterAccessChange: async (_job, details) => {
+        assert.equal(env.database.activeUser, "A");
+        assert.equal(env.getState().auth.isAuthenticated, false);
+        assert.equal(JSON.parse(details).classification.code, "SALE_ORDER_ACCESS_REQUIRED");
+        job.voucherSyncStatus = "uncertain";
+        job.outboxStatus = "uncertain";
+        events.push("access_failure");
+      },
+      setSaleOrderSyncOutcome: async (_job, outcome) => {
+        job.voucherSyncStatus = outcome;
+        job.outboxStatus = outcome;
+      },
+      recordSaleOrderSyncEvent: async (_job, event) => { events.push(event.eventType); },
+      completeSaleOrderSync: async () => {
+        job.voucherSyncStatus = "synced";
+        job.outboxStatus = "synced";
+        events.push("sync_succeeded");
+      },
+      markSaleOrderManualReview: async () => { throw new Error("unexpected review"); },
+    };
+    const classification = loadTypeScript(classificationSource, {});
+    const loadSync = () => loadTypeScript(syncSource, {
+      "@/offline/vouchers/offlineVoucherRepository": repository,
+      "@/offline/vouchers/saleOrderSyncErrorClassification": classification,
+      "@/services/saleOrder.service": { saleOrderService: {
+        createSaleOrderForSync: async (body) => {
+          const response = await api.post("/api/sale-orders", body);
+          return { status: response.status, body: response.data };
+        },
+        verifySaleOrderForSync: async (_requestId, body) => {
+          const response = await api.post("/verify", body);
+          return { status: response.status, body: response.data };
+        },
+      } },
+      "@/services/authSessionGeneration": env.generation,
+    });
+    const first = loadSync().syncPendingSaleOrders("A", "company-A");
+    const concurrent = api.get("/other").catch(() => undefined);
+    await seen.promise;
+    release401.resolve();
+    assert.equal((await first).reason, "access_changed");
+    await concurrent;
+    assert.equal(job.voucherSyncStatus, "uncertain");
+    assert.equal(job.outboxStatus, "uncertain");
+    assert.deepEqual(events, ["access_failure"]);
+    assert.equal(env.getState().auth.isAuthenticated, false);
+    for (let attempt = 0; attempt < 20 &&
+        (env.database.activeUser || env.stored.has("token")); attempt++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(env.database.activeUser, null);
+    assert.deepEqual(env.database.closedUsers, ["A"]);
+    assert.equal(env.stored.has("token"), false);
+    await env.dispatch(env.auth.persistAuth(user, "token-B"));
+    env.dispatch({ type: "company/set", payload: { _id: "company-A" } });
+    env.setActiveMode({ mode: "online", userId: "A", companyId: "company-A" });
+    assert.equal((await loadSync().syncPendingSaleOrders("A", "company-A")).syncedCount, 1);
+    assert.equal(job.voucherSyncStatus, "synced");
+    assert.equal(job.outboxStatus, "synced");
+    assert.equal(verifies, 1);
+    assert.equal(creates, verifiedOutcome === "matched" ? 1 : 2);
+    assert.equal(job.attemptCount, verifiedOutcome === "matched" ? 1 : 2);
+  }
 });
 
 async function saveOfflineSession(env, overrides = {}) {

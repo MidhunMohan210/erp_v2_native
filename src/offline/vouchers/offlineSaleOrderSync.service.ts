@@ -10,6 +10,9 @@ import {
   serializeSaleOrderSyncError,
 } from "@/offline/vouchers/saleOrderSyncErrorClassification";
 import { saleOrderService, type CreateSaleOrderPayload } from "@/services/saleOrder.service";
+import {
+  beginSaleOrderSyncCleanup, getCurrentAuthGeneration, isCurrentAuthGeneration,
+} from "@/services/authSessionGeneration";
 
 export type SaleOrderSyncResult = {
   status: "complete" | "stopped" | "busy";
@@ -59,7 +62,9 @@ function validServerDetails(
   job: SaleOrderSyncJob,
   payload: CreateSaleOrderPayload,
 ): { id: string; voucherNumber: string; syncedAt: string } | null {
-  const valid = Boolean(details.id && details.voucher_number && details.synced_at &&
+  const valid = Boolean(typeof details.id === "string" && details.id.trim() &&
+    typeof details.voucher_number === "string" && details.voucher_number.trim() &&
+    typeof details.synced_at === "string" && details.synced_at.trim() &&
     details.request_id === job.requestId && details.creation_source === "offline" &&
     (!payload.offline_voucher_id || details.offline_voucher_id === payload.offline_voucher_id) &&
     details.offline_created_at &&
@@ -82,6 +87,8 @@ export async function syncPendingSaleOrders(
 ): Promise<SaleOrderSyncResult> {
   if (isSyncRunning) return { status: "busy", syncedCount: 0 };
   isSyncRunning = true;
+  const finishCleanup = beginSaleOrderSyncCleanup();
+  const sessionGeneration = getCurrentAuthGeneration();
   let syncedCount = 0;
   try {
     await assertOnlineSaleOrderSyncAccess(userId, companyId);
@@ -137,6 +144,8 @@ export async function syncPendingSaleOrders(
       if (interrupted) {
         try {
           await setSaleOrderSyncOutcome(job, "uncertain");
+          // The committed recovery changed both rows; use that state for reconciliation writes.
+          job = { ...job, voucherSyncStatus: "uncertain", outboxStatus: "uncertain" };
         } catch {
           report({ type: "uncertain", localId: job.localId });
           return { status: "stopped", syncedCount, reason: "commit_uncertain" };
@@ -174,10 +183,32 @@ export async function syncPendingSaleOrders(
             reason: httpStatus(error) === 401 || httpStatus(error) === 403
               ? "access_changed" : "upload_uncertain" };
         }
+        if (!isCurrentAuthGeneration(sessionGeneration)) {
+          try {
+            await recordSaleOrderSyncEvent(job, {
+              eventType: "access_failure",
+              message: "Sign in and confirm company access before syncing this order.",
+              category: "access_required",
+              attemptNumber: job.attemptCount,
+            });
+          } catch {
+            return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+          }
+          report({ type: "uncertain", localId: job.localId });
+          return { status: "stopped", syncedCount, reason: "access_changed" };
+        }
         const result = verification.body?.data;
         if (verification.status !== 200 || verification.body?.success !== true ||
             result?.transaction_type !== "sale_order") {
-          report({ type: "uncertain", localId: job.localId });
+          try {
+            await markSaleOrderManualReview(job, JSON.stringify({
+              verified_at: new Date().toISOString(), response: verification.body,
+            }));
+          } catch {
+            report({ type: "uncertain", localId: job.localId });
+            return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+          }
+          report({ type: "manual_review", localId: job.localId });
           return { status: "stopped", syncedCount, reason: "manual_review" };
         }
         const serverDetails = result.outcome === "matched" && result.exists === true
@@ -207,7 +238,17 @@ export async function syncPendingSaleOrders(
           continue;
         }
         if (result.outcome !== "not_found" || result.exists !== false || job.attemptCount !== 1) {
-          report({ type: "uncertain", localId: job.localId });
+          const retryExhausted = result.outcome === "not_found" && result.exists === false &&
+            job.attemptCount >= 2;
+          try {
+            await markSaleOrderManualReview(job, JSON.stringify({
+              verified_at: new Date().toISOString(), response: verification.body,
+            }), retryExhausted ? "reconciliation_not_found" : undefined);
+          } catch {
+            report({ type: "uncertain", localId: job.localId });
+            return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+          }
+          report({ type: "manual_review", localId: job.localId });
           return { status: "stopped", syncedCount, reason: "manual_review" };
         }
         // One verified not_found permits one identical retry; the cap prevents loops.
@@ -252,11 +293,23 @@ export async function syncPendingSaleOrders(
             classification.action === "failed" || classification.action === "manual_review" ||
             (classification.action === "reconcile" && classification.isStructured)
               ? "server_rejection" : "upload_uncertain";
+        const accessRevoked = !isCurrentAuthGeneration(sessionGeneration);
         try {
-          await setSaleOrderSyncOutcome(job, outcome, errorDetails, eventType);
+          if (httpStatus(error) === 401 || accessRevoked) {
+            // Logout has already revoked UI access. This scoped recovery write
+            // can still use the frozen claimed job before SQLite closes.
+            await recoverClaimedSaleOrderAfterAccessChange(job,
+              httpStatus(error) === 401 ? errorDetails : JSON.stringify({ kind: "access_required" }));
+          } else {
+            await setSaleOrderSyncOutcome(job, outcome, errorDetails, eventType);
+          }
         } catch {
           report({ type: "uncertain", localId: job.localId });
           return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+        }
+        if (accessRevoked) {
+          report({ type: "uncertain", localId: job.localId });
+          return { status: "stopped", syncedCount, reason: "access_changed" };
         }
         if (classification.action === "failed") {
           report({ type: "failed", localId: job.localId });
@@ -276,6 +329,15 @@ export async function syncPendingSaleOrders(
           return { status: "stopped", syncedCount, reason: "production_disabled" };
         }
         return { status: "stopped", syncedCount, reason: "upload_uncertain" };
+      }
+      if (!isCurrentAuthGeneration(sessionGeneration)) {
+        try {
+          await recoverClaimedSaleOrderAfterAccessChange(job, JSON.stringify({ kind: "access_required" }));
+        } catch {
+          return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+        }
+        report({ type: "uncertain", localId: job.localId });
+        return { status: "stopped", syncedCount, reason: "access_changed" };
       }
       const saved = response.body?.data?.saleOrder;
       const details = saved ? { ...saved, id: saved._id } : null;
@@ -304,6 +366,7 @@ export async function syncPendingSaleOrders(
   } catch {
     return { status: "stopped", syncedCount, reason: "access_changed" };
   } finally {
+    finishCleanup();
     isSyncRunning = false;
   }
 }

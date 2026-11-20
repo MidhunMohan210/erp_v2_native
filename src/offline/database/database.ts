@@ -5,6 +5,7 @@ import { File } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
 import * as SQLite from "expo-sqlite";
 import { Platform } from "react-native";
+import { hasActiveSaleOrderSyncCleanup } from "@/services/authSessionGeneration";
 
 import { migrations } from "./migrations";
 
@@ -369,6 +370,23 @@ export function withOfflineDatabase<T>(
   userId: string,
   work: (database: SQLite.SQLiteDatabase) => Promise<T>,
 ): Promise<T> {
+  return withDatabaseConnection(userId, work, false);
+}
+
+// Only the active sync's scoped recovery writes may finish after logout has
+// revoked Redux authentication. The saved token is removed after this lease.
+export function withOfflineSyncRecoveryDatabase<T>(
+  userId: string,
+  work: (database: SQLite.SQLiteDatabase) => Promise<T>,
+): Promise<T> {
+  return withDatabaseConnection(userId, work, true);
+}
+
+function withDatabaseConnection<T>(
+  userId: string,
+  work: (database: SQLite.SQLiteDatabase) => Promise<T>,
+  syncRecovery: boolean,
+): Promise<T> {
   return inConnectionQueue(async () => {
     if (!activeDatabase || activeDatabase.userId !== userId) {
       if (lastOpenFailure?.userId === userId) {
@@ -388,6 +406,10 @@ export function withOfflineDatabase<T>(
     const { store } = await import("@/store");
     const state = store.getState();
     const auth = state.auth;
+    if (auth.user?._id !== userId &&
+        !(syncRecovery && hasActiveSaleOrderSyncCleanup())) {
+      throw new Error("Authentication is required to use this offline database.");
+    }
     const offlineMode = state.appMode.mode === "offline" &&
       state.appMode.userId === userId &&
       state.appMode.companyId === state.company.selectedCompany?._id;
