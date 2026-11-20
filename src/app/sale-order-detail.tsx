@@ -78,6 +78,29 @@ function formatDate(value?: string) {
   });
 }
 
+function formatEventTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Time unavailable";
+  return date.toLocaleString("en-IN", {
+    day: "2-digit", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit",
+  });
+}
+
+function syncEventTitle(eventType: string): string {
+  if (eventType === "server_rejection") return "Submission rejected";
+  if (eventType === "correction_saved") return "Correction saved";
+  if (eventType === "upload_uncertain") return "Upload needs verification";
+  if (eventType === "access_failure") return "Access required";
+  if (eventType === "system_failure") return "Sync unavailable";
+  if (eventType === "reconciliation_matched") return "Server order found";
+  if (eventType === "reconciliation_not_found") return "Server order not found";
+  if (eventType === "reconciliation_conflict") return "Identity conflict";
+  if (eventType === "reconciliation_unverifiable") return "Verification needs support";
+  if (eventType === "sync_succeeded") return "Synchronization complete";
+  return "Synchronization update";
+}
+
 function getCancellationErrorMessage(error: unknown): string {
   if (isAxiosError(error) && error.response?.data?.message) {
     return error.response.data.message;
@@ -398,6 +421,42 @@ export default function SaleOrderDetailScreen() {
             <Text className="mt-1 text-[12px] leading-5 text-rose-700">
               {offlineQuery.data.failureReason ?? "Review the order details and correct the rejected values."}
             </Text>
+          </View>
+        ) : null}
+        {isOffline && offlineQuery.data?.syncStatus === "manual_review" ? (
+          <View className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+            <Text className="text-[13px] font-bold text-amber-900">Manual review required</Text>
+            <Text className="mt-1 text-[12px] leading-5 text-amber-800">
+              This order is read-only. Contact support and share the local reference shown above.
+            </Text>
+          </View>
+        ) : null}
+        {isOffline && offlineQuery.data && offlineQuery.data.syncEvents.length > 0 ? (
+          <View className="mb-4 rounded-[20px] border border-slate-100 bg-white p-4 shadow-sm">
+            <Text className="text-[14px] font-extrabold text-slate-900">Sync history</Text>
+            <Text className="mt-1 text-[11px] leading-4 text-slate-500">
+              Latest updates appear first.
+            </Text>
+            <View className="mt-3">
+              {offlineQuery.data.syncEvents.map((event, index) => (
+                <View
+                  key={event.eventId}
+                  className={index === 0 ? "pb-3" : "border-t border-slate-100 py-3"}
+                >
+                  <View className="flex-row items-start justify-between gap-3">
+                    <Text className="min-w-0 flex-1 text-[12px] font-bold text-slate-800">
+                      {syncEventTitle(event.eventType)}
+                    </Text>
+                    <Text className="text-[10px] text-slate-400">
+                      {formatEventTime(event.createdAt)}
+                    </Text>
+                  </View>
+                  <Text className="mt-1 text-[12px] leading-5 text-slate-600">
+                    {event.message}
+                  </Text>
+                </View>
+              ))}
+            </View>
           </View>
         ) : null}
 

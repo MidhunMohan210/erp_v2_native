@@ -1,5 +1,6 @@
 import { withOfflineDatabase } from "@/offline/database/database";
 import { assertOfflineVoucherAccess, assertOnlineSaleOrderSyncAccess } from "@/offline/vouchers/offlineVoucherRepository";
+import type { SaleOrderSyncErrorEvent, SaleOrderSyncEventType } from "@/offline/vouchers/offlineVoucherRepository";
 import { canEditUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineSaleOrderEligibility";
 import type { OfflineCreateJobState } from "@/offline/vouchers/offlineSaleOrderEligibility";
 import {
@@ -47,6 +48,7 @@ export type OfflineSaleOrderDetail = {
   outboxId: string | null;
   updatedAt: string;
   failureReason: string | null;
+  syncEvents: SaleOrderSyncErrorEvent[];
 };
 
 export function getOfflineLocalReference(localId: string): string {
@@ -153,6 +155,35 @@ export async function getOfflineSaleOrderDetail(
       "SELECT id, voucher_type, operation, status, attempt_count, error_details FROM sync_outbox WHERE voucher_local_id = ?",
       localId,
     );
+    const eventRows = await database.getAllAsync<{
+      event_id: string; voucher_local_id: string; revision_id: string | null;
+      attempt_id: string | null; event_type: string; error_code: string | null;
+      error_category: SaleOrderSyncErrorEvent["category"];
+      submission_outcome: SaleOrderSyncErrorEvent["submissionOutcome"];
+      safe_message: string; created_at: string;
+    }>(
+      `SELECT e.event_id, e.voucher_local_id, e.revision_id, e.attempt_id,
+         e.event_type, e.error_code, e.error_category, e.submission_outcome,
+         e.safe_message, e.created_at
+       FROM offline_sync_error_events e
+       JOIN offline_vouchers v ON v.local_id = e.voucher_local_id
+         AND v.voucher_type = e.voucher_type
+       WHERE e.voucher_local_id = ? AND v.user_id = ? AND v.company_id = ?
+       ORDER BY e.created_at DESC, e.rowid DESC`,
+      localId, userId, companyId,
+    );
+    const syncEvents: SaleOrderSyncErrorEvent[] = eventRows.map((event) => ({
+      eventId: event.event_id,
+      localId: event.voucher_local_id,
+      revisionId: event.revision_id,
+      attemptId: event.attempt_id,
+      eventType: event.event_type as SaleOrderSyncEventType,
+      errorCode: event.error_code,
+      category: event.error_category,
+      submissionOutcome: event.submission_outcome,
+      message: event.safe_message,
+      createdAt: event.created_at,
+    }));
     const canEdit = canEditUnattemptedOfflineSaleOrder(row, jobs);
     let payload: CreateSaleOrderPayload;
     try {
@@ -293,6 +324,7 @@ export async function getOfflineSaleOrderDetail(
       requestId: row.request_id, outboxId: canEdit ? jobs[0].id : null,
       updatedAt: row.updated_at,
       failureReason,
+      syncEvents,
     };
   });
 }

@@ -32,12 +32,18 @@ function createEnvironment() {
   const syncedAtMigration = load("../src/offline/database/migrations/012_add_voucher_synced_at.ts", {});
   const uncertainMigration = load("../src/offline/database/migrations/013_add_voucher_uncertain_status.ts", {});
   const manualReviewMigration = load("../src/offline/database/migrations/014_add_voucher_manual_review.ts", {});
+  const revisionsMigration = load("../src/offline/database/migrations/015_add_submission_revisions.ts", {});
+  const correctedRevisionsMigration = load("../src/offline/database/migrations/016_support_corrected_submission_revisions.ts", {});
+  const syncEventsMigration = load("../src/offline/database/migrations/017_add_sync_error_events.ts", {});
   const ready = migration.createOfflineVouchers.up({ execAsync: async (sql) => db.exec(sql) })
     .then(() => attemptMigration.trackOutboxAttempts.up({ execAsync: async (sql) => db.exec(sql) }))
     .then(() => cancellationMigration.addVoucherCancellation.up({ execAsync: async (sql) => db.exec(sql) }))
     .then(() => syncedAtMigration.addVoucherSyncedAt.up({ execAsync: async (sql) => db.exec(sql) }))
     .then(() => uncertainMigration.addVoucherUncertainStatus.up({ execAsync: async (sql) => db.exec(sql) }))
-    .then(() => manualReviewMigration.addVoucherManualReview.up({ execAsync: async (sql) => db.exec(sql) }));
+    .then(() => manualReviewMigration.addVoucherManualReview.up({ execAsync: async (sql) => db.exec(sql) }))
+    .then(() => revisionsMigration.addSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) }))
+    .then(() => correctedRevisionsMigration.supportCorrectedSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) }))
+    .then(() => syncEventsMigration.addSyncErrorEvents.up({ execAsync: async (sql) => db.exec(sql) }));
   const eligibility = load("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
   const errorClassification = load("../src/offline/vouchers/saleOrderSyncErrorClassification.ts", {});
   const service = load("../src/offline/vouchers/offlineSaleOrderRead.service.ts", {
@@ -216,6 +222,30 @@ test("Edit & Correct requires a structured correctable code and current editor c
   assert.equal((await read()).canCorrect, false);
 });
 
+test("Detail shows newest event history first and refreshes never create duplicates", async () => {
+  const env = createEnvironment(); await env.ready;
+  insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
+  env.db.exec(`INSERT INTO sync_outbox
+    (id, voucher_local_id, voucher_type, created_at, updated_at)
+    VALUES ('job-1', 'local-1', 'sale_order', 'now', 'now')`);
+  env.db.prepare(`INSERT INTO offline_sync_error_events
+    (event_id, voucher_local_id, revision_id, event_type, safe_message, created_at)
+    VALUES (?, 'local-1', 'job-1', ?, ?, ?)`).run(
+    "event-old", "upload_uncertain", "The upload needs verification.", "2026-11-20T10:00:00.000Z",
+  );
+  env.db.prepare(`INSERT INTO offline_sync_error_events
+    (event_id, voucher_local_id, revision_id, event_type, safe_message, created_at)
+    VALUES (?, 'local-1', 'job-1', ?, ?, ?)`).run(
+    "event-new", "correction_saved", "A correction was saved.", "2026-11-20T11:00:00.000Z",
+  );
+  const first = await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
+  const second = await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-1");
+  assert.deepEqual(first.syncEvents.map((event) => event.eventId), ["event-new", "event-old"]);
+  assert.deepEqual(second.syncEvents.map((event) => event.eventId), ["event-new", "event-old"]);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 2);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+});
+
 test("cancelled Sale Orders remain in list history and show Cancelled in detail", async () => {
   const env = createEnvironment(); await env.ready;
   insert(env.db, "local-1", "user-A", "company-A", "2026-11-11");
@@ -327,4 +357,7 @@ test("Detail gates Edit & Correct on current correction capability, not Failed s
   const source = readFileSync(new URL("../src/app/sale-order-detail.tsx", import.meta.url), "utf8");
   assert.match(source, /isOffline && offlineQuery\.data\?\.canCorrect/);
   assert.match(source, /const latest = await offlineQuery\.refetch\(\);[\s\S]*?!latest\.data\?\.canCorrect/);
+  assert.match(source, /Latest updates appear first/);
+  assert.match(source, /This order is read-only\. Contact support/);
+  assert.match(source, /offlineQuery\.data\.syncEvents\.map/);
 });

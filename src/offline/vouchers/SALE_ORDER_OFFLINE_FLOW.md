@@ -252,9 +252,37 @@ they can become Synced or Manual Review.
 The normalized classification and safe server message are stored in the
 existing `sync_outbox.error_details` field and copied to the active revision by
 the existing trigger. No status, table, index, retry limit, request ID, frozen
-payload, FIFO rule, or production sync restriction changes in this batch. A
-future E3 history table is still needed to retain more than the latest
-classification and reconciliation detail for one active revision.
+payload, FIFO rule, or production sync restriction changes in this batch. The
+following E3 batch adds durable event history without changing those rules.
+
+## Batch E3: persistent sync event history
+
+Migration 17 adds `offline_sync_error_events` to each encrypted per-user
+database. Each append-only row references the existing logical voucher and,
+when available, its submission revision and attempt. It stores a unique event
+ID, a controlled event type, optional structured error code/category/outcome,
+a safe customer-facing message, and a timestamp. Foreign keys reject orphaned
+voucher, revision, and attempt associations. Update and delete triggers protect
+the history from being rewritten. The migration creates no events for older
+records and adds no index or new voucher status.
+
+The repository appends events inside the same SQLite transaction as server
+rejection, uncertain outcome, access/system failure, reconciliation result,
+successful synchronization, and correction activation whenever those actions
+also change persisted state. A safe standalone insert records a verification
+failure when the order already remains Uncertain. Corrected revisions retain
+the earlier revision's events and add `reconciliation_not_found` plus
+`correction_saved` events for the old and new revisions. Screen reads never
+write events, so refreshes cannot duplicate history.
+
+The Sync screen still queries `offline_vouchers` and therefore shows exactly
+one row per logical Sale Order. Offline Sale Order Detail reads the associated
+events through the already-authorized user/company voucher row and displays
+them newest first. Only stored safe messages are shown; response bodies,
+diagnostics, and stack traces are not stored in the event message. Manual
+Review remains read-only and directs the customer to support with the local
+reference. Existing FIFO ordering, frozen payloads, request IDs, retry limits,
+reconciliation rules, and production sync restriction are unchanged.
 
 ## F-005 and F-006: Confirmed correction feedback
 

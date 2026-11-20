@@ -26,6 +26,13 @@ export type SaleOrderCreateErrorClassification = {
   canCorrect: boolean;
 };
 
+export type StoredSaleOrderErrorMetadata = {
+  code: string | null;
+  category: SaleOrderErrorCategory | null;
+  submissionOutcome: SaleOrderSubmissionOutcome | null;
+  message: string | null;
+};
+
 type StructuredSaleOrderError = {
   code: string;
   category: SaleOrderErrorCategory;
@@ -222,5 +229,35 @@ export function storedSaleOrderErrorCategory(
       ? category as SaleOrderErrorCategory : null;
   } catch {
     return null;
+  }
+}
+
+export function storedSaleOrderErrorMetadata(
+  errorDetails: string | null,
+): StoredSaleOrderErrorMetadata {
+  const empty: StoredSaleOrderErrorMetadata = {
+    code: null,
+    category: null,
+    submissionOutcome: null,
+    message: storedSaleOrderErrorMessage(errorDetails),
+  };
+  if (!errorDetails) return empty;
+  try {
+    const stored: unknown = JSON.parse(errorDetails);
+    if (!isRecord(stored) || !isRecord(stored.classification)) return empty;
+    const classification = stored.classification;
+    const category = categories.includes(classification.category as SaleOrderErrorCategory)
+      ? classification.category as SaleOrderErrorCategory : null;
+    const submissionOutcome = submissionOutcomes.includes(
+      classification.submission_outcome as SaleOrderSubmissionOutcome,
+    ) ? classification.submission_outcome as SaleOrderSubmissionOutcome : null;
+    return {
+      code: typeof classification.code === "string" ? classification.code : null,
+      category,
+      submissionOutcome,
+      message: storedSaleOrderErrorMessage(errorDetails),
+    };
+  } catch {
+    return empty;
   }
 }

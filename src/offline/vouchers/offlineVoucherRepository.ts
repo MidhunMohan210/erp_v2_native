@@ -1,3 +1,5 @@
+import type { SQLiteDatabase } from "expo-sqlite";
+
 import { withOfflineDatabase } from "@/offline/database/database";
 import { readOfflineAuthorization } from "@/services/offlineAuthorization.service";
 import { store } from "@/store";
@@ -6,6 +8,9 @@ import {
   canCorrectStoredSaleOrderError,
   storedSaleOrderErrorCategory,
   storedSaleOrderErrorMessage,
+  storedSaleOrderErrorMetadata,
+  type SaleOrderErrorCategory,
+  type SaleOrderSubmissionOutcome,
 } from "./saleOrderSyncErrorClassification";
 
 export type OfflineVoucherType = "sale_order" | "sale" | "receipt";
@@ -61,6 +66,40 @@ export type SaleOrderSyncJob = {
   attemptCount: number;
 };
 
+export type SaleOrderSyncEventType =
+  | "server_rejection"
+  | "correction_saved"
+  | "upload_uncertain"
+  | "access_failure"
+  | "system_failure"
+  | "reconciliation_matched"
+  | "reconciliation_not_found"
+  | "reconciliation_conflict"
+  | "reconciliation_unverifiable"
+  | "sync_succeeded";
+
+export type SaleOrderSyncErrorEvent = {
+  eventId: string;
+  localId: string;
+  revisionId: string | null;
+  attemptId: string | null;
+  eventType: SaleOrderSyncEventType;
+  errorCode: string | null;
+  category: SaleOrderErrorCategory | null;
+  submissionOutcome: SaleOrderSubmissionOutcome | null;
+  message: string;
+  createdAt: string;
+};
+
+export type SaleOrderEventInput = {
+  eventType: SaleOrderSyncEventType;
+  message: string;
+  errorCode?: string | null;
+  category?: SaleOrderErrorCategory | null;
+  submissionOutcome?: SaleOrderSubmissionOutcome | null;
+  attemptNumber?: number | null;
+};
+
 export type FailedSaleOrderRevision = {
   localId: string;
   outboxId: string;
@@ -108,6 +147,63 @@ export type SaleOrderSyncRow = {
 };
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function insertSaleOrderSyncEvent(
+  database: SQLiteDatabase,
+  localId: string,
+  revisionId: string | null,
+  input: SaleOrderEventInput,
+  createdAt: string,
+): Promise<void> {
+  const message = input.message.trim().replace(/\s+/g, " ");
+  if (!message || message.startsWith("{") || message.startsWith("[")) {
+    throw new Error("A safe sync event message is required.");
+  }
+  const attemptNumber = input.attemptNumber ?? null;
+  const attemptId = revisionId && attemptNumber !== null
+    ? `${revisionId}:${attemptNumber}` : null;
+  await database.runAsync(
+    `INSERT INTO offline_sync_error_events
+      (event_id, voucher_local_id, voucher_type, revision_id, attempt_id,
+       attempt_number, event_type, error_code, error_category,
+       submission_outcome, safe_message, created_at)
+     VALUES (lower(hex(randomblob(16))), ?, 'sale_order', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    localId, revisionId, attemptId, attemptNumber, input.eventType,
+    input.errorCode ?? null, input.category ?? null,
+    input.submissionOutcome ?? null, message, createdAt,
+  );
+}
+
+function eventInputFromStoredError(
+  errorDetails: string | null,
+  eventType: SaleOrderSyncEventType,
+  fallbackMessage: string,
+  attemptNumber: number,
+): SaleOrderEventInput {
+  const metadata = storedSaleOrderErrorMetadata(errorDetails);
+  return {
+    eventType,
+    message: metadata.message ?? fallbackMessage,
+    errorCode: metadata.code,
+    category: metadata.category,
+    submissionOutcome: metadata.submissionOutcome,
+    attemptNumber,
+  };
+}
+
+function reconciliationOutcome(errorDetails: string): string | null {
+  try {
+    const details: unknown = JSON.parse(errorDetails);
+    if (!details || typeof details !== "object" || !("response" in details)) return null;
+    const response = details.response;
+    if (!response || typeof response !== "object" || !("data" in response)) return null;
+    const data = response.data;
+    if (!data || typeof data !== "object" || !("outcome" in data)) return null;
+    return typeof data.outcome === "string" ? data.outcome : null;
+  } catch {
+    return null;
+  }
+}
 
 function parseJsonObject(json: string, label: string): Record<string, unknown> {
   try {
@@ -452,6 +548,16 @@ export async function markFailedSaleOrderRevisionSynced(
         syncedAt, now, revision.outboxId, revision.localId, revision.attemptCount,
       );
       if (outbox.changes !== 1) throw new Error("Failed Sale Order outbox changed during reconciliation.");
+      await insertSaleOrderSyncEvent(database, revision.localId, revision.outboxId, {
+        eventType: "reconciliation_matched",
+        message: "The saved request was found on the server.",
+        attemptNumber: revision.attemptCount,
+      }, now);
+      await insertSaleOrderSyncEvent(database, revision.localId, revision.outboxId, {
+        eventType: "sync_succeeded",
+        message: "Sale Order synchronized successfully.",
+        attemptNumber: revision.attemptCount,
+      }, now);
     });
   });
 }
@@ -480,6 +586,15 @@ export async function markFailedSaleOrderRevisionManualReview(
         errorDetails, now, revision.outboxId, revision.localId, revision.attemptCount,
       );
       if (outbox.changes !== 1) throw new Error("Failed Sale Order outbox changed during reconciliation.");
+      const outcome = reconciliationOutcome(errorDetails);
+      await insertSaleOrderSyncEvent(database, revision.localId, revision.outboxId, {
+        eventType: outcome === "conflicting"
+          ? "reconciliation_conflict" : "reconciliation_unverifiable",
+        message: outcome === "conflicting"
+          ? "The server record conflicts with this saved order. Contact support before making changes."
+          : "The server could not safely verify this order. Contact support for help.",
+        attemptNumber: revision.attemptCount,
+      }, now);
     });
   });
 }
@@ -549,6 +664,15 @@ export async function activateCorrectedSaleOrderRevision(
       );
       if (!revision) throw new Error("Corrected Sale Order revision was not created.");
       revisionNumber = revision.revision_number;
+      await insertSaleOrderSyncEvent(database, failedRevision.localId, failedRevision.outboxId, {
+        eventType: "reconciliation_not_found",
+        message: "The saved request was not found. A corrected version can be submitted safely.",
+        attemptNumber: failedRevision.attemptCount,
+      }, now);
+      await insertSaleOrderSyncEvent(database, failedRevision.localId, input.newOutboxId, {
+        eventType: "correction_saved",
+        message: "A corrected version was saved and is waiting to sync.",
+      }, now);
     });
     return revisionNumber;
   });
@@ -606,6 +730,13 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
         verifiedRetry ? 1 : 0,
       );
       if (outboxResult.changes !== 1) throw new Error("Sale Order outbox changed before upload.");
+      if (verifiedRetry) {
+        await insertSaleOrderSyncEvent(database, job.localId, job.outboxId, {
+          eventType: "reconciliation_not_found",
+          message: "The saved request was not found. One safe retry was prepared.",
+          attemptNumber: job.attemptCount,
+        }, now);
+      }
       payloadJson = row.payload_json;
     });
     return payloadJson;
@@ -617,6 +748,7 @@ export async function setSaleOrderSyncOutcome(
   job: SaleOrderSyncJob,
   outcome: "uncertain" | "failed" | "manual_review",
   errorDetails: string | null = null,
+  eventType: SaleOrderSyncEventType = "upload_uncertain",
 ): Promise<void> {
   await withOfflineDatabase(job.userId, async (database) => {
     await assertOnlineSaleOrderSyncAccess(job.userId, job.companyId);
@@ -637,6 +769,24 @@ export async function setSaleOrderSyncOutcome(
         outcome, errorDetails, now, job.outboxId, job.localId,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during recovery.");
+      const attemptNumber = job.voucherSyncStatus === "syncing"
+        ? job.attemptCount : job.attemptCount + 1;
+      await insertSaleOrderSyncEvent(
+        database, job.localId, job.outboxId,
+        eventInputFromStoredError(
+          errorDetails,
+          eventType,
+          eventType === "server_rejection"
+            ? "Server rejected this Sale Order."
+            : eventType === "access_failure"
+              ? "Sign in and confirm company access before syncing this order."
+              : eventType === "system_failure"
+                ? "Offline Sale Order sync is unavailable. Try again later."
+            : "The upload result could not be confirmed. The order will be checked before retrying.",
+          attemptNumber,
+        ),
+        now,
+      );
     });
   });
 }
@@ -664,7 +814,33 @@ export async function recoverClaimedSaleOrderAfterAccessChange(
         errorDetails, now, job.outboxId, job.localId,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during access recovery.");
+      await insertSaleOrderSyncEvent(database, job.localId, job.outboxId, {
+        eventType: "access_failure",
+        message: "Sign in and confirm company access before syncing this order.",
+        category: "access_required",
+        submissionOutcome: "definite_rejection",
+        attemptNumber: job.attemptCount + 1,
+      }, now);
     });
+  });
+}
+
+export async function recordSaleOrderSyncEvent(
+  job: SaleOrderSyncJob,
+  input: SaleOrderEventInput,
+): Promise<void> {
+  await withOfflineDatabase(job.userId, async (database) => {
+    const revision = await database.getFirstAsync<{ outbox_id: string }>(
+      `SELECT r.outbox_id FROM offline_submission_revisions r
+       JOIN offline_vouchers v ON v.local_id = r.voucher_local_id
+       WHERE r.outbox_id = ? AND r.voucher_local_id = ? AND r.active = 1
+         AND v.user_id = ? AND v.company_id = ? AND v.voucher_type = 'sale_order'`,
+      job.outboxId, job.localId, job.userId, job.companyId,
+    );
+    if (!revision) throw new Error("The Sale Order revision is unavailable for event history.");
+    await insertSaleOrderSyncEvent(
+      database, job.localId, revision.outbox_id, input, new Date().toISOString(),
+    );
   });
 }
 
@@ -701,6 +877,17 @@ export async function markSaleOrderManualReview(
         isPending ? "pending" : "uncertain", job.attemptCount,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed before manual review.");
+      if (isUncertain) {
+        const outcome = reconciliationOutcome(errorDetails);
+        await insertSaleOrderSyncEvent(database, job.localId, job.outboxId, {
+          eventType: outcome === "conflicting"
+            ? "reconciliation_conflict" : "reconciliation_unverifiable",
+          message: outcome === "conflicting"
+            ? "The server record conflicts with this saved order. Contact support before making changes."
+            : "The server could not safely verify this order. Contact support for help.",
+          attemptNumber: job.attemptCount,
+        }, now);
+      }
     });
   });
 }
@@ -711,6 +898,7 @@ export async function completeSaleOrderSync(
   serverId: string,
   voucherNumber: string,
   syncedAt: string,
+  reconciliationMatched = false,
 ): Promise<void> {
   if (!serverId.trim() || !voucherNumber.trim() || Number.isNaN(Date.parse(syncedAt))) {
     throw new Error("Confirmed Sale Order response is missing its server identity or sync time.");
@@ -738,6 +926,20 @@ export async function completeSaleOrderSync(
         syncedAt, now, job.outboxId, job.localId,
       );
       if (outboxResult.changes !== 1) throw new Error("Sale Order outbox changed after upload.");
+      const attemptNumber = reconciliationMatched
+        ? job.attemptCount : job.attemptCount + 1;
+      if (reconciliationMatched) {
+        await insertSaleOrderSyncEvent(database, job.localId, job.outboxId, {
+          eventType: "reconciliation_matched",
+          message: "The saved request was found on the server.",
+          attemptNumber,
+        }, now);
+      }
+      await insertSaleOrderSyncEvent(database, job.localId, job.outboxId, {
+        eventType: "sync_succeeded",
+        message: "Sale Order synchronized successfully.",
+        attemptNumber,
+      }, now);
     });
   });
 }

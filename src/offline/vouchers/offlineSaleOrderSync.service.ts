@@ -1,7 +1,8 @@
 import {
   assertOnlineSaleOrderSyncAccess, beginSaleOrderSyncAttempt, completeSaleOrderSync,
   getNextSaleOrderSyncJob, markSaleOrderManualReview,
-  recoverClaimedSaleOrderAfterAccessChange, setSaleOrderSyncOutcome,
+  recordSaleOrderSyncEvent, recoverClaimedSaleOrderAfterAccessChange,
+  setSaleOrderSyncOutcome,
   type SaleOrderSyncJob,
 } from "@/offline/vouchers/offlineVoucherRepository";
 import {
@@ -149,6 +150,25 @@ export async function syncPendingSaleOrders(
           await assertOnlineSaleOrderSyncAccess(userId, companyId);
           verification = await saleOrderService.verifySaleOrderForSync(job.requestId, payload);
         } catch (error) {
+          const classification = classifySaleOrderCreateError(error);
+          const isAccess = classification.action === "access_required";
+          const isSystem = classification.action === "system_unavailable";
+          try {
+            await recordSaleOrderSyncEvent(job, {
+              eventType: isAccess ? "access_failure" :
+                isSystem ? "system_failure" : "upload_uncertain",
+              message: classification.message ?? (isAccess
+                ? "Sign in and confirm company access before syncing this order."
+                : isSystem ? "Offline Sale Order sync is unavailable. Try again later."
+                  : "The server could not verify this order. Try Sync All again later."),
+              errorCode: classification.code,
+              category: classification.category,
+              submissionOutcome: classification.submissionOutcome,
+              attemptNumber: job.attemptCount,
+            });
+          } catch {
+            return { status: "stopped", syncedCount, reason: "commit_uncertain" };
+          }
           report({ type: "uncertain", localId: job.localId });
           return { status: "stopped", syncedCount,
             reason: httpStatus(error) === 401 || httpStatus(error) === 403
@@ -165,7 +185,7 @@ export async function syncPendingSaleOrders(
         if (serverDetails) {
           try {
             await completeSaleOrderSync(job, serverDetails.id,
-              serverDetails.voucherNumber, serverDetails.syncedAt);
+              serverDetails.voucherNumber, serverDetails.syncedAt, true);
           } catch {
             report({ type: "uncertain", localId: job.localId });
             return { status: "stopped", syncedCount, reason: "commit_uncertain" };
@@ -227,8 +247,13 @@ export async function syncPendingSaleOrders(
         const errorDetails = serializeSaleOrderSyncError(classification, error);
         const outcome = classification.action === "failed" ? "failed" :
           classification.action === "manual_review" ? "manual_review" : "uncertain";
+        const eventType = classification.action === "access_required" ? "access_failure" :
+          classification.action === "system_unavailable" ? "system_failure" :
+            classification.action === "failed" || classification.action === "manual_review" ||
+            (classification.action === "reconcile" && classification.isStructured)
+              ? "server_rejection" : "upload_uncertain";
         try {
-          await setSaleOrderSyncOutcome(job, outcome, errorDetails);
+          await setSaleOrderSyncOutcome(job, outcome, errorDetails, eventType);
         } catch {
           report({ type: "uncertain", localId: job.localId });
           return { status: "stopped", syncedCount, reason: "commit_uncertain" };

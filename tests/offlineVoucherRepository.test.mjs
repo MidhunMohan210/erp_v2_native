@@ -55,6 +55,7 @@ function createEnvironment(databasePath) {
   const manualReviewMigration = loadTypeScript("../src/offline/database/migrations/014_add_voucher_manual_review.ts", {});
   const revisionsMigration = loadTypeScript("../src/offline/database/migrations/015_add_submission_revisions.ts", {});
   const correctedRevisionsMigration = loadTypeScript("../src/offline/database/migrations/016_support_corrected_submission_revisions.ts", {});
+  const syncEventsMigration = loadTypeScript("../src/offline/database/migrations/017_add_sync_error_events.ts", {});
   const eligibility = loadTypeScript("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
   const errorClassification = loadTypeScript("../src/offline/vouchers/saleOrderSyncErrorClassification.ts", {});
   async function migrate(userId) {
@@ -69,6 +70,7 @@ function createEnvironment(databasePath) {
       await manualReviewMigration.addVoucherManualReview.up({ execAsync: async (sql) => database.exec(sql) });
       await revisionsMigration.addSubmissionRevisions.up({ execAsync: async (sql) => database.exec(sql) });
       await correctedRevisionsMigration.supportCorrectedSubmissionRevisions.up({ execAsync: async (sql) => database.exec(sql) });
+      await syncEventsMigration.addSyncErrorEvents.up({ execAsync: async (sql) => database.exec(sql) });
       database.exec("COMMIT");
     } catch (error) { database.exec("ROLLBACK"); throw error; }
   }
@@ -204,7 +206,7 @@ test("revision migration preserves an attempted legacy submission and its origin
   assert.throws(() => db.prepare("INSERT INTO offline_submission_revisions SELECT * FROM offline_submission_revisions").run(), /UNIQUE/);
 });
 
-test("migrations 15 and 16 preserve a historical legacy order and its estimated attempt history", async () => {
+test("migrations 15 through 17 preserve a historical order without inventing events", async () => {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   const migrations = [
@@ -248,8 +250,10 @@ test("migrations 15 and 16 preserve a historical legacy order and its estimated 
 
   const migration15 = loadTypeScript("../src/offline/database/migrations/015_add_submission_revisions.ts", {});
   const migration16 = loadTypeScript("../src/offline/database/migrations/016_support_corrected_submission_revisions.ts", {});
+  const migration17 = loadTypeScript("../src/offline/database/migrations/017_add_sync_error_events.ts", {});
   await migration15.addSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) });
   await migration16.supportCorrectedSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) });
+  await migration17.addSyncErrorEvents.up({ execAsync: async (sql) => db.exec(sql) });
 
   const voucherRow = db.prepare(`SELECT request_id, payload_json, display_snapshot_json, sync_status,
     created_at, updated_at FROM offline_vouchers WHERE local_id = ?`).get("legacy-local-15-16");
@@ -293,6 +297,7 @@ test("migrations 15 and 16 preserve a historical legacy order and its estimated 
     WHERE voucher_local_id = ? AND active = 1`).get("legacy-local-15-16").count, 1);
   assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM sync_outbox
     WHERE voucher_local_id = ? AND operation = 'create'`).get("legacy-local-15-16").count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
   db.close();
 });
@@ -370,9 +375,16 @@ test("user databases and company contexts remain isolated", async () => {
   const env = createEnvironment(); await env.migrate("user-A");
   await env.repository.queueOfflineVoucherCreate(voucher());
   const original = env.open("user-A");
+  await env.repository.recordSaleOrderSyncEvent({
+    localId: voucher().localId, outboxId: voucher().outboxId,
+    userId: "user-A", companyId: "company-A", requestId: "request-1",
+    payloadJson: voucher().payloadJson, voucherStatus: "active",
+    voucherSyncStatus: "pending", outboxStatus: "pending", attemptCount: 0,
+  }, { eventType: "correction_saved", message: "Company A event." });
   env.setActiveUser("user-B");
   await env.migrate("user-B");
   assert.equal(env.open("user-B").prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 0);
+  assert.equal(env.open("user-B").prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 0);
   env.setActiveUser("user-A");
   assert.equal(env.open("user-A"), original);
   assert.equal(env.open("user-A").prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
@@ -382,11 +394,19 @@ test("user databases and company contexts remain isolated", async () => {
   await env.repository.queueOfflineVoucherCreate(voucher({
     localId: "00000000-0000-4000-8000-000000000003",
     outboxId: "00000000-0000-4000-8000-000000000004",
-    companyId: "company-B", voucherType: "receipt",
+    companyId: "company-B", voucherType: "sale_order",
     payloadJson: '{"request_id":"request-1","cmp_id":"company-B"}',
   }));
   assert.equal(env.open("user-A").prepare("SELECT COUNT(*) AS count FROM offline_vouchers WHERE company_id = 'company-A'").get().count, 1);
   assert.equal(env.open("user-A").prepare("SELECT COUNT(*) AS count FROM offline_vouchers WHERE company_id = 'company-B'").get().count, 1);
+  assert.equal(env.open("user-A").prepare(`SELECT COUNT(*) AS count
+    FROM offline_sync_error_events e JOIN offline_vouchers v
+      ON v.local_id = e.voucher_local_id AND v.voucher_type = e.voucher_type
+    WHERE v.company_id = 'company-A'`).get().count, 1);
+  assert.equal(env.open("user-A").prepare(`SELECT COUNT(*) AS count
+    FROM offline_sync_error_events e JOIN offline_vouchers v
+      ON v.local_id = e.voucher_local_id AND v.voucher_type = e.voucher_type
+    WHERE v.company_id = 'company-B'`).get().count, 0);
 });
 
 test("SQLite rows survive closing and reopening the database file", async () => {
@@ -899,6 +919,31 @@ test("lost response verified as match saves server identity without another uplo
   assert.equal(db.prepare("SELECT status FROM sync_outbox").get().status, "synced");
 });
 
+test("Uncertain to reconciliation match keeps an ordered persistent event history", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  const input = syncVoucher("history", "000000000001", "000000000002");
+  await env.repository.queueOfflineVoucherCreate(input);
+  env.state.appMode.mode = "online";
+  const firstRun = loadSyncService(env, async () => { throw new Error("lost response"); });
+  assert.equal((await firstRun.syncPendingSaleOrders("user-A", "company-A")).reason,
+    "upload_uncertain");
+  const restarted = loadSyncService(env, async () => {
+    throw new Error("reconciliation must not upload");
+  }, async (_, payload) => verification("matched", payload));
+  assert.equal((await restarted.syncPendingSaleOrders("user-A", "company-A")).syncedCount, 1);
+  const db = env.open("user-A");
+  const events = db.prepare(`SELECT event_type, revision_id, attempt_id, safe_message
+    FROM offline_sync_error_events ORDER BY created_at DESC, rowid DESC`).all();
+  assert.deepEqual(events.map((event) => event.event_type), [
+    "sync_succeeded", "reconciliation_matched", "upload_uncertain",
+  ]);
+  assert.ok(events.every((event) => event.revision_id === input.outboxId));
+  assert.ok(events.every((event) => event.attempt_id === `${input.outboxId}:1`));
+  assert.ok(events.every((event) => !event.safe_message.includes("lost response")));
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
+});
+
 test("verified not_found retries identical request once and commits a 200 replay", async () => {
   const { env, input, db } = await uncertainFixture();
   let uploads = 0;
@@ -930,6 +975,12 @@ test("conflict and unverifiable persist manual review; malformed match remains u
     assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status,
       outcome === "matched" ? "uncertain" : "manual_review");
     assert.equal(db.prepare("SELECT status, attempt_count FROM sync_outbox").get().attempt_count, 1);
+    const eventTypes = db.prepare("SELECT event_type FROM offline_sync_error_events ORDER BY rowid")
+      .all().map((event) => event.event_type);
+    assert.deepEqual(eventTypes, outcome === "matched" ? ["upload_uncertain"] : [
+      "upload_uncertain",
+      outcome === "conflicting" ? "reconciliation_conflict" : "reconciliation_unverifiable",
+    ]);
   }
 });
 
@@ -1000,6 +1051,16 @@ test("definite validation rejection marks Failed and continues the next order", 
   assert.equal(db.prepare("SELECT status FROM sync_outbox WHERE id = ?").get(first.outboxId).status, "failed");
   assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers WHERE local_id = ?").get(second.localId).sync_status, "synced");
   assert.equal(db.prepare("SELECT payload_json FROM offline_vouchers WHERE local_id = ?").get(first.localId).payload_json, first.payloadJson);
+  const rejection = db.prepare(`SELECT event_type, error_code, error_category,
+    submission_outcome, safe_message FROM offline_sync_error_events
+    WHERE voucher_local_id = ?`).get(first.localId);
+  assert.deepEqual({ ...rejection }, {
+    event_type: "server_rejection",
+    error_code: "SALE_ORDER_INVALID_VALUES",
+    error_category: "user_correctable",
+    submission_outcome: "definite_rejection",
+    safe_message: "Check the editable values.",
+  });
 });
 
 test("unknown 422 is Manual Review while access and system errors leave recoverable Uncertain jobs", async () => {
@@ -1148,6 +1209,39 @@ test("access and system blocks survive restart, reconcile first, and preserve th
     assert.equal(saved.revision_number, original.revision_number);
     assert.equal(saved.sync_status, "synced");
   }
+});
+
+test("one logical voucher retains multiple safe failure and recovery events", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  const input = syncVoucher("multi-error", "000000000001", "000000000002");
+  await env.repository.queueOfflineVoucherCreate(input);
+  env.state.appMode.mode = "online";
+  const accessBlocked = loadSyncService(env, async () => { throw structuredError(
+    401, "SALE_ORDER_ACCESS_REQUIRED", "access_required", "definite_rejection",
+    "Sign in and check access to this company.",
+  ); });
+  await accessBlocked.syncPendingSaleOrders("user-A", "company-A");
+
+  const systemBlocked = loadSyncService(env, async () => { throw structuredError(
+    403, "SALE_ORDER_OFFLINE_SYNC_DISABLED", "system_unavailable", "definite_rejection",
+    "Offline Sale Order sync is not enabled.",
+  ); }, async (_, payload) => verification("not_found", payload));
+  await systemBlocked.syncPendingSaleOrders("user-A", "company-A");
+
+  const db = env.open("user-A");
+  const events = db.prepare(`SELECT event_type, error_code, error_category, submission_outcome,
+    safe_message FROM offline_sync_error_events ORDER BY rowid`).all();
+  assert.deepEqual(events.map((event) => event.event_type), [
+    "access_failure", "reconciliation_not_found", "system_failure",
+  ]);
+  assert.equal(events[0].error_code, "SALE_ORDER_ACCESS_REQUIRED");
+  assert.equal(events[0].error_category, "access_required");
+  assert.equal(events[2].error_code, "SALE_ORDER_OFFLINE_SYNC_DISABLED");
+  assert.equal(events[2].error_category, "system_unavailable");
+  assert.ok(events.every((event) => event.safe_message && !event.safe_message.includes("Error:")));
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, 1);
+  assert.equal((await env.repository.listSaleOrderSyncRows("user-A", "company-A")).length, 1);
 });
 
 test("a second lost response cannot trigger a third upload", async () => {
@@ -1593,9 +1687,45 @@ test("multiple corrections retain frozen revisions and associate attempts with t
     { revision_number: 2, attempt_number: 1 },
     { revision_number: 3, attempt_number: 1 },
   ]);
+  const history = db.prepare(`SELECT event_type, revision_id, attempt_id
+    FROM offline_sync_error_events ORDER BY rowid`).all().map((row) => ({ ...row }));
+  assert.deepEqual(history, [
+    { event_type: "reconciliation_not_found", revision_id: input.outboxId,
+      attempt_id: `${input.outboxId}:1` },
+    { event_type: "correction_saved", revision_id: "00000000-0000-4000-8000-000000000502",
+      attempt_id: null },
+    { event_type: "reconciliation_not_found", revision_id: "00000000-0000-4000-8000-000000000502",
+      attempt_id: "00000000-0000-4000-8000-000000000502:1" },
+    { event_type: "correction_saved", revision_id: "00000000-0000-4000-8000-000000000504",
+      attempt_id: null },
+    { event_type: "sync_succeeded", revision_id: "00000000-0000-4000-8000-000000000504",
+      attempt_id: "00000000-0000-4000-8000-000000000504:1" },
+  ]);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions WHERE active = 1").get().count, 1);
   assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM sync_outbox
     WHERE voucher_local_id = ? AND operation = 'create'`).get(input.localId).count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
+});
+
+test("migration 17 is additive, append-only, and does not invent historical events", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  const input = voucher();
+  await env.repository.queueOfflineVoucherCreate(input);
+  const db = env.open("user-A");
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, 1);
+  assert.throws(() => db.prepare(`INSERT INTO offline_sync_error_events
+    (event_id, voucher_local_id, event_type, safe_message, created_at)
+    VALUES ('orphan', 'missing-voucher', 'upload_uncertain', 'Safe message', '2026-11-20')`).run(),
+  /FOREIGN KEY/);
+  db.prepare(`INSERT INTO offline_sync_error_events
+    (event_id, voucher_local_id, revision_id, event_type, safe_message, created_at)
+    VALUES ('event-1', ?, ?, 'correction_saved', 'Correction saved.', '2026-11-20')`)
+    .run(input.localId, input.outboxId);
+  assert.throws(() => db.prepare("UPDATE offline_sync_error_events SET safe_message = 'Changed'").run(),
+    /append-only/);
+  assert.throws(() => db.prepare("DELETE FROM offline_sync_error_events").run(), /append-only/);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
 });
 
@@ -1772,6 +1902,9 @@ test("corrected active revision survives an app restart without reviving the sup
     reopened = new DatabaseSync(path);
     assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions WHERE active = 1").get().count, 1);
     assert.equal(reopened.prepare("SELECT operation FROM sync_outbox WHERE id = ?").get(input.outboxId).operation, "superseded");
+    assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 2);
+    assert.deepEqual(reopened.prepare("SELECT event_type FROM offline_sync_error_events ORDER BY rowid").all()
+      .map((row) => row.event_type), ["reconciliation_not_found", "correction_saved"]);
   } finally {
     reopened?.close();
     rmSync(directory, { recursive: true, force: true });
