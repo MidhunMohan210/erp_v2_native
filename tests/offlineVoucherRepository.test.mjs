@@ -56,6 +56,7 @@ function createEnvironment(databasePath) {
   const revisionsMigration = loadTypeScript("../src/offline/database/migrations/015_add_submission_revisions.ts", {});
   const correctedRevisionsMigration = loadTypeScript("../src/offline/database/migrations/016_support_corrected_submission_revisions.ts", {});
   const syncEventsMigration = loadTypeScript("../src/offline/database/migrations/017_add_sync_error_events.ts", {});
+  const retryEligibilityMigration = loadTypeScript("../src/offline/database/migrations/018_add_sale_order_retry_eligibility.ts", {});
   const eligibility = loadTypeScript("../src/offline/vouchers/offlineSaleOrderEligibility.ts", {});
   const errorClassification = loadTypeScript("../src/offline/vouchers/saleOrderSyncErrorClassification.ts", {});
   async function migrate(userId) {
@@ -71,6 +72,7 @@ function createEnvironment(databasePath) {
       await revisionsMigration.addSubmissionRevisions.up({ execAsync: async (sql) => database.exec(sql) });
       await correctedRevisionsMigration.supportCorrectedSubmissionRevisions.up({ execAsync: async (sql) => database.exec(sql) });
       await syncEventsMigration.addSyncErrorEvents.up({ execAsync: async (sql) => database.exec(sql) });
+      await retryEligibilityMigration.addSaleOrderRetryEligibility.up({ execAsync: async (sql) => database.exec(sql) });
       database.exec("COMMIT");
     } catch (error) { database.exec("ROLLBACK"); throw error; }
   }
@@ -175,6 +177,7 @@ test("migration and atomic insert preserve payload and defaults", async () => {
   assert.equal(job.voucher_type, input.voucherType);
   assert.equal(job.operation, "create");
   assert.equal(job.status, "pending");
+  assert.equal(job.retry_eligibility, 0);
   assert.deepEqual({ ...db.prepare("SELECT outbox_id, request_id, payload_json, status, attempt_count, active FROM offline_submission_revisions").get() },
     { outbox_id: input.outboxId, request_id: input.requestId, payload_json: input.payloadJson,
       status: "pending", attempt_count: 0, active: 1 });
@@ -208,7 +211,7 @@ test("revision migration preserves an attempted legacy submission and its origin
   assert.throws(() => db.prepare("INSERT INTO offline_submission_revisions SELECT * FROM offline_submission_revisions").run(), /UNIQUE/);
 });
 
-test("migrations 15 through 17 preserve a historical order without inventing events", async () => {
+test("migrations 15 through 18 preserve a historical order without inventing events", async () => {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   const migrations = [
@@ -253,9 +256,11 @@ test("migrations 15 through 17 preserve a historical order without inventing eve
   const migration15 = loadTypeScript("../src/offline/database/migrations/015_add_submission_revisions.ts", {});
   const migration16 = loadTypeScript("../src/offline/database/migrations/016_support_corrected_submission_revisions.ts", {});
   const migration17 = loadTypeScript("../src/offline/database/migrations/017_add_sync_error_events.ts", {});
+  const migration18 = loadTypeScript("../src/offline/database/migrations/018_add_sale_order_retry_eligibility.ts", {});
   await migration15.addSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) });
   await migration16.supportCorrectedSubmissionRevisions.up({ execAsync: async (sql) => db.exec(sql) });
   await migration17.addSyncErrorEvents.up({ execAsync: async (sql) => db.exec(sql) });
+  await migration18.addSaleOrderRetryEligibility.up({ execAsync: async (sql) => db.exec(sql) });
 
   const voucherRow = db.prepare(`SELECT request_id, payload_json, display_snapshot_json, sync_status,
     created_at, updated_at FROM offline_vouchers WHERE local_id = ?`).get("legacy-local-15-16");
@@ -300,6 +305,7 @@ test("migrations 15 through 17 preserve a historical order without inventing eve
   assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM sync_outbox
     WHERE voucher_local_id = ? AND operation = 'create'`).get("legacy-local-15-16").count, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 0);
+  assert.equal(db.prepare("SELECT retry_eligibility FROM sync_outbox").get().retry_eligibility, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get().count, 0);
   db.close();
 });
@@ -676,6 +682,26 @@ function structuredError(status, code, category, submissionOutcome, message = "S
     success: false, code, category, submission_outcome: submissionOutcome, message,
   } } };
 }
+
+function preCreateAuthError() {
+  const error = structuredError(401, "SALE_ORDER_ACCESS_REQUIRED", "access_required",
+    "definite_rejection");
+  error.response.data.pre_create_auth_rejected = true;
+  return error;
+}
+
+test("only the structured backend pre-Create marker proves unused authentication retry", () => {
+  const classify = loadTypeScript("../src/offline/vouchers/saleOrderSyncErrorClassification.ts", {});
+  assert.equal(classify.isProvenPreCreateAuthRejection(preCreateAuthError()), true);
+  for (const error of [
+    { response: { status: 401, data: {} } },
+    structuredError(401, "SALE_ORDER_ACCESS_REQUIRED", "access_required", "definite_rejection"),
+    structuredError(403, "SALE_ORDER_ACCESS_REQUIRED", "access_required", "definite_rejection"),
+    structuredError(401, "SALE_ORDER_UNKNOWN_FAILURE", "unknown_outcome", "unknown_outcome"),
+  ]) {
+    assert.equal(classify.isProvenPreCreateAuthRejection(error), false);
+  }
+});
 
 test("structured Sale Order errors map every E1 category without message matching", () => {
   const classification = loadTypeScript(
@@ -1465,6 +1491,179 @@ test("a second lost response cannot trigger a third upload", async () => {
     .map((event) => event.event_type), [
       "upload_uncertain", "reconciliation_not_found", "upload_uncertain", "reconciliation_not_found",
     ]);
+});
+
+test("marked first and second Create 401s survive restart and preserve one identity", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "sale-order-auth-retry-"));
+  try {
+    const env = createEnvironment(join(directory, "offline.sqlite"));
+    await env.migrate("user-A");
+    const input = syncVoucher("auth-retry", "000000000001", "000000000002");
+    await env.repository.queueOfflineVoucherCreate(input);
+    env.state.appMode.mode = "online";
+    const db = env.open("user-A");
+    let uploads = 0;
+    const first = loadSyncService(env, async () => { uploads++; throw preCreateAuthError(); });
+    assert.equal((await first.syncPendingSaleOrders("user-A", "company-A")).reason, "access_changed");
+    assert.deepEqual({ ...db.prepare("SELECT attempt_count, retry_eligibility FROM sync_outbox").get() },
+      { attempt_count: 1, retry_eligibility: 1 });
+
+    const second = loadSyncService(env, async (payload) => {
+      uploads++;
+      assert.equal(JSON.stringify(payload), input.payloadJson);
+      throw preCreateAuthError();
+    }, async (_, payload) => verification("not_found", payload,
+      { request_may_be_in_flight: true }));
+    assert.equal((await second.syncPendingSaleOrders("user-A", "company-A")).reason, "access_changed");
+    assert.deepEqual({ ...db.prepare("SELECT attempt_count, retry_eligibility FROM sync_outbox").get() },
+      { attempt_count: 2, retry_eligibility: 1 });
+
+    db.close();
+    env.files.delete("user-A");
+    const reopened = env.open("user-A");
+
+    const resumed = loadSyncService(env, async (payload) => {
+      uploads++;
+      assert.equal(JSON.stringify(payload), input.payloadJson);
+      return confirmedResponse(payload);
+    }, async (_, payload) => verification("not_found", payload,
+      { request_may_be_in_flight: true }));
+    assert.equal((await resumed.syncPendingSaleOrders("user-A", "company-A")).syncedCount, 1);
+    assert.equal(uploads, 3);
+    assert.deepEqual({ ...reopened.prepare("SELECT status, attempt_count, retry_eligibility FROM sync_outbox").get() },
+      { status: "synced", attempt_count: 3, retry_eligibility: 0 });
+    assert.equal(reopened.prepare("SELECT request_id, payload_json FROM offline_vouchers").get().request_id,
+      input.requestId);
+    assert.equal(reopened.prepare("SELECT payload_json FROM offline_vouchers").get().payload_json,
+      input.payloadJson);
+    assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM offline_submission_attempts").get().count, 3);
+    assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, 1);
+    assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+    assert.deepEqual(reopened.prepare("SELECT event_type FROM offline_sync_error_events ORDER BY rowid").all()
+      .map((event) => event.event_type), [
+        "access_failure", "reconciliation_not_found", "access_failure",
+        "reconciliation_not_found", "sync_succeeded",
+      ]);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("repeated proven 401s retain eligibility but a generic second 401 exhausts it", async () => {
+  for (const genericSecond of [false, true]) {
+    const env = createEnvironment(); await env.migrate("user-A");
+    await env.repository.queueOfflineVoucherCreate(syncVoucher("cycles", "000000000001", "000000000002"));
+    env.state.appMode.mode = "online";
+    const db = env.open("user-A");
+    let uploads = 0;
+    const first = loadSyncService(env, async () => { uploads++; throw preCreateAuthError(); });
+    await first.syncPendingSaleOrders("user-A", "company-A");
+    const rejected = loadSyncService(env, async () => {
+      uploads++;
+      throw genericSecond ? structuredError(401, "SALE_ORDER_ACCESS_REQUIRED",
+        "access_required", "definite_rejection") : preCreateAuthError();
+    }, async (_, payload) => verification("not_found", payload));
+    await rejected.syncPendingSaleOrders("user-A", "company-A");
+    const third = loadSyncService(env, async (payload) => {
+      uploads++;
+      if (genericSecond) throw new Error("untrusted retry was dispatched");
+      throw preCreateAuthError();
+    }, async (_, payload) => verification("not_found", payload));
+    const result = await third.syncPendingSaleOrders("user-A", "company-A");
+    assert.equal(result.reason, genericSecond ? "manual_review" : "access_changed");
+    assert.equal(uploads, genericSecond ? 2 : 3);
+    assert.deepEqual({ ...db.prepare("SELECT attempt_count, retry_eligibility FROM sync_outbox").get() },
+      genericSecond ? { attempt_count: 2, retry_eligibility: 0 }
+        : { attempt_count: 3, retry_eligibility: 1 });
+  }
+});
+
+test("eligible retry claim consumes eligibility atomically and crash cannot regrant it", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(syncVoucher("claim", "000000000001", "000000000002"));
+  env.state.appMode.mode = "online";
+  await loadSyncService(env, async () => { throw preCreateAuthError(); })
+    .syncPendingSaleOrders("user-A", "company-A");
+  const db = env.open("user-A");
+  const job = await env.repository.getNextSaleOrderSyncJob("user-A", "company-A");
+  env.setFailOutboxUpdate(true);
+  await assert.rejects(env.repository.beginSaleOrderSyncAttempt(job, true), /outbox update failed/);
+  env.setFailOutboxUpdate(false);
+  assert.deepEqual({ ...db.prepare("SELECT status, attempt_count, retry_eligibility FROM sync_outbox").get() },
+    { status: "uncertain", attempt_count: 1, retry_eligibility: 1 });
+  await env.repository.beginSaleOrderSyncAttempt(job, true);
+  assert.deepEqual({ ...db.prepare("SELECT status, attempt_count, retry_eligibility FROM sync_outbox").get() },
+    { status: "syncing", attempt_count: 2, retry_eligibility: 0 });
+  let uploads = 0;
+  const restarted = loadSyncService(env, async () => { uploads++; },
+    async (_, payload) => verification("not_found", payload));
+  assert.equal((await restarted.syncPendingSaleOrders("user-A", "company-A")).reason, "manual_review");
+  assert.equal(uploads, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_attempts").get().count, 2);
+});
+
+test("marked auth rejection still resolves matched, conflict, and unverifiable before Create", async () => {
+  for (const outcome of ["matched", "conflicting", "unverifiable"]) {
+    const env = createEnvironment(); await env.migrate("user-A");
+    await env.repository.queueOfflineVoucherCreate(syncVoucher(outcome, "000000000001", "000000000002"));
+    env.state.appMode.mode = "online";
+    await loadSyncService(env, async () => { throw preCreateAuthError(); })
+      .syncPendingSaleOrders("user-A", "company-A");
+    let uploads = 0;
+    const resumed = loadSyncService(env, async () => { uploads++; },
+      async (_, payload) => verification(outcome, payload));
+    await resumed.syncPendingSaleOrders("user-A", "company-A");
+    assert.equal(uploads, 0);
+    const db = env.open("user-A");
+    assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers").get().sync_status,
+      outcome === "matched" ? "synced" : "manual_review");
+    assert.equal(db.prepare("SELECT attempt_count FROM sync_outbox").get().attempt_count, 1);
+    assert.equal(db.prepare("SELECT retry_eligibility FROM sync_outbox").get().retry_eligibility, 0);
+  }
+});
+
+test("post-claim access loss before dispatch is recoverable after reconciliation", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(syncVoucher("local-auth", "000000000001", "000000000002"));
+  env.state.appMode.mode = "online";
+  const originalClaim = env.repository.beginSaleOrderSyncAttempt;
+  env.repository.beginSaleOrderSyncAttempt = async (...args) => {
+    await originalClaim(...args);
+    env.state.company.selectedCompany._id = "company-B";
+    env.state.authGeneration = 1;
+  };
+  let uploads = 0;
+  const blocked = loadSyncService(env, async () => { uploads++; });
+  assert.equal((await blocked.syncPendingSaleOrders("user-A", "company-A")).reason, "access_changed");
+  assert.equal(uploads, 0);
+  env.repository.beginSaleOrderSyncAttempt = originalClaim;
+  env.state.company.selectedCompany._id = "company-A";
+  env.state.authGeneration = 2;
+  const db = env.open("user-A");
+  assert.deepEqual({ ...db.prepare("SELECT attempt_count, retry_eligibility FROM sync_outbox").get() },
+    { attempt_count: 1, retry_eligibility: 1 });
+  const resumed = loadSyncService(env, async (payload) => {
+    uploads++; return confirmedResponse(payload);
+  }, async (_, payload) => verification("not_found", payload));
+  assert.equal((await resumed.syncPendingSaleOrders("user-A", "company-A")).syncedCount, 1);
+  assert.equal(uploads, 1);
+});
+
+test("access loss before claim does not create an attempt or an eligibility flag", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(syncVoucher("preclaim", "000000000001", "000000000002"));
+  env.state.appMode.mode = "online";
+  const originalNext = env.repository.getNextSaleOrderSyncJob;
+  env.repository.getNextSaleOrderSyncJob = async (...args) => {
+    const job = await originalNext(...args);
+    env.state.company.selectedCompany._id = "company-B";
+    return job;
+  };
+  let uploads = 0;
+  const service = loadSyncService(env, async () => { uploads++; });
+  assert.equal((await service.syncPendingSaleOrders("user-A", "company-A")).reason, "access_changed");
+  assert.equal(uploads, 0);
+  const db = env.open("user-A");
+  assert.deepEqual({ ...db.prepare("SELECT status, attempt_count, retry_eligibility FROM sync_outbox").get() },
+    { status: "pending", attempt_count: 0, retry_eligibility: 0 });
 });
 
 test("offline voucher collision reconciles identity before moving to manual review", async () => {

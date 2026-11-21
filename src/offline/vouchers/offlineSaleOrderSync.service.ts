@@ -7,6 +7,7 @@ import {
 } from "@/offline/vouchers/offlineVoucherRepository";
 import {
   classifySaleOrderCreateError,
+  isProvenPreCreateAuthRejection,
   serializeSaleOrderSyncError,
 } from "@/offline/vouchers/saleOrderSyncErrorClassification";
 import { saleOrderService, type CreateSaleOrderPayload } from "@/services/saleOrder.service";
@@ -237,9 +238,10 @@ export async function syncPendingSaleOrders(
           report({ type: "manual_review", localId: job.localId });
           continue;
         }
-        if (result.outcome !== "not_found" || result.exists !== false || job.attemptCount !== 1) {
+        const canRetry = job.attemptCount === 1 || job.retryEligibility;
+        if (result.outcome !== "not_found" || result.exists !== false || !canRetry) {
           const retryExhausted = result.outcome === "not_found" && result.exists === false &&
-            job.attemptCount >= 2;
+            !canRetry;
           try {
             await markSaleOrderManualReview(job, JSON.stringify({
               verified_at: new Date().toISOString(), response: verification.body,
@@ -251,13 +253,22 @@ export async function syncPendingSaleOrders(
           report({ type: "manual_review", localId: job.localId });
           return { status: "stopped", syncedCount, reason: "manual_review" };
         }
-        // One verified not_found permits one identical retry; the cap prevents loops.
+        // A marked pre-Create authentication rejection can restore the same
+        // identical retry after reconciliation without resetting attempt history.
         report({ type: "current", localId: job.localId, phase: "uploading" });
       } else if (job.voucherSyncStatus !== "pending" || job.outboxStatus !== "pending" ||
                  job.attemptCount !== 0) {
         return { status: "stopped", syncedCount, reason: "manual_review" };
       }
 
+      try {
+        // Check immediately before the claim so an already expired session
+        // cannot spend an attempt. The later check closes the remaining race.
+        await assertOnlineSaleOrderSyncAccess(userId, companyId);
+      } catch {
+        if (uncertain) report({ type: "uncertain", localId: job.localId });
+        return { status: "stopped", syncedCount, reason: "access_changed" };
+      }
       try {
         await beginSaleOrderSyncAttempt(job, uncertain);
       } catch (error) {
@@ -272,7 +283,7 @@ export async function syncPendingSaleOrders(
           await recoverClaimedSaleOrderAfterAccessChange(job, JSON.stringify({
             kind: "access_required",
             checked_at: new Date().toISOString(),
-          }));
+          }), !isCurrentAuthGeneration(sessionGeneration));
         } catch {
           return { status: "stopped", syncedCount, reason: "commit_uncertain" };
         }
@@ -299,7 +310,8 @@ export async function syncPendingSaleOrders(
             // Logout has already revoked UI access. This scoped recovery write
             // can still use the frozen claimed job before SQLite closes.
             await recoverClaimedSaleOrderAfterAccessChange(job,
-              httpStatus(error) === 401 ? errorDetails : JSON.stringify({ kind: "access_required" }));
+              httpStatus(error) === 401 ? errorDetails : JSON.stringify({ kind: "access_required" }),
+              isProvenPreCreateAuthRejection(error));
           } else {
             await setSaleOrderSyncOutcome(job, outcome, errorDetails, eventType);
           }

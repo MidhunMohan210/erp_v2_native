@@ -56,6 +56,39 @@ prevent duplicate automatic POSTs.
 
 ## Recovery outcomes
 
+### E4-F7 offline Create authentication recovery
+
+The Native offline outbox stores `retry_eligibility` on its existing user/company
+scoped voucher job. Migration 18 adds this boolean column with a default of zero;
+it does not change existing attempts, revisions, or E3 events. The backend Sale
+Order Create authentication middleware marks a structured 401 only when it
+rejects the request before the Create controller. Company access and controller
+errors do not receive that marker. Native accepts the marker only with the
+expected 401, access code/category, and definite rejection fields.
+
+On a marked 401, Native commits Uncertain and eligibility together. A local
+logout between the SQLite claim and HTTP dispatch can also set eligibility
+because that Create was never sent. After sign-in, the same request is
+reconciled first. Matched becomes Synced; conflict or unverifiable becomes
+Manual Review. A verified `not_found` still means only that no order has
+committed yet (`request_may_be_in_flight` can be true), so the frozen payload,
+request ID, offline voucher ID, backend idempotent replay, and unique indexes
+remain essential. The one normal retry is allowed at attempt count 1; a claim
+beyond count 2 requires persisted eligibility. That flag is consumed in the
+same SQLite transaction that increments the monotonic attempt count. A crash,
+timeout, generic 401, or lost response never restores it. E3 history remains
+append-only, and production offline sync restrictions stay in force.
+
+References: `erp_v2/backend/routes/saleOrder/saleOrderRoute.js`,
+`erp_v2/backend/middleware/authMiddleware.js`,
+`erp_v2/backend/middleware/companyAccessMiddleware.js`,
+`erp_v2/backend/services/saleOrder.service.js`, and
+`erp_v2/backend/Model/SaleOrder.js`. The web
+`erp_v2/frontend/src/hooks/mutations/useCreateSaleOrder.js` and
+`erp_v2/frontend/src/api/services/saleOrder.service.js` use the same Create
+endpoint for online submission. The Native flow adds a recovery path for offline
+Create; the web Create UI has no equivalent SQLite outbox state.
+
 - 201 and idempotent 200: remove the pending record, reset the draft, invalidate
   Sale Order/Daybook/series totals, and navigate using the existing success UX.
 - Normal non-408, non-authentication 4xx: remove the pending record and unlock

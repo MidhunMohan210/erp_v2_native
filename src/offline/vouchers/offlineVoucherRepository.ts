@@ -64,6 +64,7 @@ export type SaleOrderSyncJob = {
   voucherSyncStatus: string;
   outboxStatus: string;
   attemptCount: number;
+  retryEligibility: boolean;
 };
 
 export type SaleOrderSyncEventType =
@@ -463,11 +464,11 @@ export async function getNextSaleOrderSyncJob(userId: string, companyId: string)
     const row = await database.getFirstAsync<{
       local_id: string; outbox_id: string; request_id: string; payload_json: string;
       voucher_status: string; voucher_sync_status: string; outbox_status: string;
-      attempt_count: number;
+      attempt_count: number; retry_eligibility: number;
     }>(
       `SELECT v.local_id, o.id AS outbox_id, v.request_id, v.payload_json,
          v.voucher_status, v.sync_status AS voucher_sync_status,
-         o.status AS outbox_status, o.attempt_count
+         o.status AS outbox_status, o.attempt_count, o.retry_eligibility
        FROM sync_outbox o JOIN offline_vouchers v ON v.local_id = o.voucher_local_id
          JOIN offline_submission_revisions r ON r.outbox_id = o.id AND r.active = 1
        WHERE v.user_id = ? AND v.company_id = ? AND v.voucher_type = 'sale_order'
@@ -482,6 +483,7 @@ export async function getNextSaleOrderSyncJob(userId: string, companyId: string)
       requestId: row.request_id, payloadJson: row.payload_json,
       voucherStatus: row.voucher_status, voucherSyncStatus: row.voucher_sync_status,
       outboxStatus: row.outbox_status, attemptCount: row.attempt_count,
+      retryEligibility: row.retry_eligibility === 1,
     } : null;
   });
 }
@@ -696,9 +698,11 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
       const row = await database.getFirstAsync<{
         request_id: string; payload_json: string; voucher_status: string;
         voucher_sync_status: string; outbox_status: string; attempt_count: number;
+        retry_eligibility: number;
       }>(
         `SELECT v.request_id, v.payload_json, v.voucher_status,
-           v.sync_status AS voucher_sync_status, o.status AS outbox_status, o.attempt_count
+           v.sync_status AS voucher_sync_status, o.status AS outbox_status,
+           o.attempt_count, o.retry_eligibility
          FROM offline_vouchers v JOIN sync_outbox o ON o.voucher_local_id = v.local_id
            JOIN offline_submission_revisions r ON r.outbox_id = o.id AND r.active = 1
          WHERE v.local_id = ? AND o.id = ? AND v.user_id = ? AND v.company_id = ?
@@ -706,10 +710,14 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
            AND o.operation = 'create'`,
         job.localId, job.outboxId, job.userId, job.companyId,
       );
+      const eligibleRetry = verifiedRetry && job.attemptCount >= 2 && job.retryEligibility;
       if (!row || row.request_id !== job.requestId || row.voucher_status !== "active" ||
           row.voucher_sync_status !== (verifiedRetry ? "uncertain" : "pending") ||
           row.outbox_status !== (verifiedRetry ? "uncertain" : "pending") ||
-          row.attempt_count !== (verifiedRetry ? 1 : 0) || row.payload_json !== job.payloadJson) {
+          row.attempt_count !== job.attemptCount ||
+          (verifiedRetry ? !(job.attemptCount === 1 || eligibleRetry) : job.attemptCount !== 0) ||
+          row.retry_eligibility !== (job.retryEligibility ? 1 : 0) ||
+          row.payload_json !== job.payloadJson) {
         throw new Error("This Sale Order is no longer eligible for this sync attempt.");
       }
       const payload = parseJsonObject(row.payload_json, "Offline Sale Order payload");
@@ -732,11 +740,13 @@ export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedR
       );
       if (voucherResult.changes !== 1) throw new Error("Sale Order changed before upload.");
       const outboxResult = await database.runAsync(
-        `UPDATE sync_outbox SET status = 'syncing', attempt_count = attempt_count + 1, updated_at = ?
+        `UPDATE sync_outbox SET status = 'syncing', attempt_count = attempt_count + 1,
+           retry_eligibility = 0, updated_at = ?
          WHERE id = ? AND voucher_local_id = ? AND voucher_type = 'sale_order'
-           AND operation = 'create' AND status = ? AND attempt_count = ?`,
+           AND operation = 'create' AND status = ? AND attempt_count = ?
+           AND retry_eligibility = ?`,
         now, job.outboxId, job.localId, verifiedRetry ? "uncertain" : "pending",
-        verifiedRetry ? 1 : 0,
+        job.attemptCount, job.retryEligibility ? 1 : 0,
       );
       if (outboxResult.changes !== 1) throw new Error("Sale Order outbox changed before upload.");
       if (verifiedRetry) {
@@ -774,7 +784,7 @@ export async function setSaleOrderSyncOutcome(
       const outbox = await database.runAsync(
         `UPDATE sync_outbox SET status = ?, error_details = ?, updated_at = ?
          WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
-           AND status = 'syncing' AND attempt_count BETWEEN 1 AND 2`,
+           AND status = 'syncing' AND attempt_count >= 1`,
         outcome, errorDetails, now, job.outboxId, job.localId,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during recovery.");
@@ -804,6 +814,7 @@ export async function setSaleOrderSyncOutcome(
 export async function recoverClaimedSaleOrderAfterAccessChange(
   job: SaleOrderSyncJob,
   errorDetails: string,
+  provenPreCreateAuthRejection = false,
 ): Promise<void> {
   await withOfflineSyncRecoveryDatabase(job.userId, async (database) => {
     await database.withTransactionAsync(async () => {
@@ -817,10 +828,12 @@ export async function recoverClaimedSaleOrderAfterAccessChange(
       );
       if (voucher.changes !== 1) throw new Error("Sale Order changed during access recovery.");
       const outbox = await database.runAsync(
-        `UPDATE sync_outbox SET status = 'uncertain', error_details = ?, updated_at = ?
+        `UPDATE sync_outbox SET status = 'uncertain', error_details = ?,
+           retry_eligibility = ?, updated_at = ?
          WHERE id = ? AND voucher_local_id = ? AND operation = 'create'
-           AND status = 'syncing' AND attempt_count BETWEEN 1 AND 2`,
-        errorDetails, now, job.outboxId, job.localId,
+           AND status = 'syncing' AND attempt_count = ?`,
+        errorDetails, provenPreCreateAuthRejection ? 1 : 0, now,
+        job.outboxId, job.localId, job.attemptCount + 1,
       );
       if (outbox.changes !== 1) throw new Error("Sale Order outbox changed during access recovery.");
       const accessEvent = eventInputFromStoredError(errorDetails, "access_failure",
@@ -864,7 +877,7 @@ export async function markSaleOrderManualReview(
   const isPending = job.voucherSyncStatus === "pending" &&
     job.outboxStatus === "pending" && job.attemptCount === 0;
   const isUncertain = job.voucherSyncStatus === "uncertain" &&
-    job.outboxStatus === "uncertain" && job.attemptCount >= 1 && job.attemptCount <= 2;
+    job.outboxStatus === "uncertain" && job.attemptCount >= 1;
   if (!isPending && !isUncertain) throw new Error("Sale Order is not eligible for manual review.");
   await withOfflineDatabase(job.userId, async (database) => {
     await assertOnlineSaleOrderSyncAccess(job.userId, job.companyId);
@@ -881,7 +894,8 @@ export async function markSaleOrderManualReview(
       );
       if (voucher.changes !== 1) throw new Error("Sale Order changed before manual review.");
       const outbox = await database.runAsync(
-        `UPDATE sync_outbox SET status = 'manual_review', error_details = ?, updated_at = ?
+        `UPDATE sync_outbox SET status = 'manual_review', error_details = ?,
+           retry_eligibility = 0, updated_at = ?
          WHERE id = ? AND voucher_local_id = ? AND voucher_type = 'sale_order'
            AND operation = 'create' AND status = ? AND attempt_count = ?`,
         errorDetails, now, job.outboxId, job.localId,
@@ -932,10 +946,11 @@ export async function completeSaleOrderSync(
       );
       if (voucherResult.changes !== 1) throw new Error("Sale Order changed after upload.");
       const outboxResult = await database.runAsync(
-        `UPDATE sync_outbox SET status = 'synced', synced_at = ?, updated_at = ?
+        `UPDATE sync_outbox SET status = 'synced', synced_at = ?,
+           retry_eligibility = 0, updated_at = ?
          WHERE id = ? AND voucher_local_id = ? AND voucher_type = 'sale_order'
            AND operation = 'create' AND status IN ('syncing', 'uncertain')
-           AND attempt_count BETWEEN 1 AND 2`,
+           AND attempt_count >= 1`,
         syncedAt, now, job.outboxId, job.localId,
       );
       if (outboxResult.changes !== 1) throw new Error("Sale Order outbox changed after upload.");

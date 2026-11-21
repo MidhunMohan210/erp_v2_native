@@ -81,6 +81,18 @@ function getResponse(error: unknown): { status: number | null; body: unknown } {
   };
 }
 
+// Only the Create authentication middleware emits this marker. A status alone
+// cannot establish that the controller never ran.
+export function isProvenPreCreateAuthRejection(error: unknown): boolean {
+  const response = getResponse(error);
+  if (response.status !== 401 || !isRecord(response.body)) return false;
+  const structured = parseStructuredError(response.body);
+  return structured?.code === "SALE_ORDER_ACCESS_REQUIRED" &&
+    structured.category === "access_required" &&
+    structured.submission_outcome === "definite_rejection" &&
+    response.body.pre_create_auth_rejected === true;
+}
+
 function parseStructuredError(value: unknown): StructuredSaleOrderError | null {
   if (!isRecord(value) || typeof value.code !== "string" ||
       typeof value.message !== "string" ||
