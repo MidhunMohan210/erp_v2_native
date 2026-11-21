@@ -1845,6 +1845,48 @@ test("series and charge correction freezes the selected masters and recalculated
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, 2);
 });
 
+test("valid product replacement moves Failed to Pending to Synced without duplicate Create", async () => {
+  const { env, input, db } = await failedCorrectionFixture();
+  const correction = correctionService(env.repository, async () => ({ status: 200,
+    body: { success: true, data: {
+      outcome: "not_found", exists: false, transaction_type: "sale_order",
+    } },
+  }), ["00000000-0000-4000-8000-000000000901", "00000000-0000-4000-8000-000000000902"]);
+  const result = await correction.correctFailedOfflineSaleOrder(
+    "user-A", "company-A", input.localId,
+    {
+      transactionDate: "2026-11-20",
+      selectedSeries: { _id: "series-1", seriesName: "SO" },
+      items: [{ id: "replacement-product", name: "Replacement Product", billedQty: 1, rate: 200 }],
+      additionalCharges: [],
+      additionalChargeTotals: { finalAmount: 200 },
+    },
+  );
+  assert.equal(result.status, "corrected");
+  assert.equal(db.prepare("SELECT sync_status FROM offline_vouchers WHERE local_id = ?")
+    .get(input.localId).sync_status, "pending");
+
+  const uploadedRequestIds = [];
+  const sync = loadSyncService(env, async (payload) => {
+    uploadedRequestIds.push(payload.request_id);
+    const response = confirmedResponse(payload);
+    response.body.data.saleOrder.offline_voucher_id = payload.offline_voucher_id;
+    return response;
+  });
+  assert.equal((await sync.syncPendingSaleOrders("user-A", "company-A")).syncedCount, 1);
+  assert.equal((await sync.syncPendingSaleOrders("user-A", "company-A")).syncedCount, 0);
+  assert.deepEqual(uploadedRequestIds, ["00000000-0000-4000-8000-000000000901"]);
+  const saved = db.prepare(`SELECT local_id, sync_status, request_id, payload_json
+    FROM offline_vouchers WHERE local_id = ?`).get(input.localId);
+  assert.equal(saved.local_id, input.localId);
+  assert.equal(saved.sync_status, "synced");
+  assert.equal(saved.request_id, "00000000-0000-4000-8000-000000000901");
+  assert.equal(JSON.parse(saved.payload_json).items[0].id, "replacement-product");
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM sync_outbox
+    WHERE voucher_local_id = ? AND operation = 'create'`).get(input.localId).count, 1);
+});
+
 test("multiple corrections retain frozen revisions and associate attempts with the correct revision", async () => {
   const { env, input, db } = await failedCorrectionFixture();
   const firstCorrection = correctionService(env.repository, async () => ({ status: 200, body: {
@@ -2203,6 +2245,7 @@ test("fresh correction customer validation blocks deleted and inactive customers
       if (partyError) throw partyError;
       return partyResponse;
     } } },
+    "@/services/product.service": { productService: {} },
     "@/utils/additionalCharge": {
       chargeMatchesMaster: (charge, master) => charge.additionalChargeId === master._id ||
         charge._id === master._id || charge.option.trim().toLowerCase() === master.name.trim().toLowerCase(),
@@ -2238,10 +2281,81 @@ test("fresh correction customer validation blocks deleted and inactive customers
   );
 });
 
+test("fresh correction product validation detects, removes, and replaces unavailable products", async () => {
+  const responses = new Map([
+    ["valid-1", { _id: "valid-1", product_source: "manual" }],
+    ["replacement-1", { _id: "replacement-1", product_source: "tally" }],
+    ["imported-legacy", { _id: "imported-legacy", product_source: "legacy" }],
+    ["inactive-1", { _id: "inactive-1", product_source: "manual", status: "Inactive" }],
+  ]);
+  let connectivityFailure = false;
+  const requests = [];
+  const validation = loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrectionValidation.service.ts", {
+    axios: { isAxiosError: (error) => Boolean(error?.isAxiosError) },
+    "@/services/party.service": { partyService: {} },
+    "@/services/product.service": { productService: { getProductById: async (id, options) => {
+      requests.push({ id, options });
+      if (connectivityFailure) throw new Error("network");
+      if (!responses.has(id)) throw { isAxiosError: true, response: { status: 404 } };
+      return responses.get(id);
+    } } },
+    "@/utils/additionalCharge": { chargeMatchesMaster: () => false },
+  });
+  const item = (id, name) => ({ id, name });
+  const selected = [
+    item("valid-1", "Current Product"),
+    item("deleted-1", "Deleted Product"),
+    item("inactive-1", "Inactive Product"),
+  ];
+
+  const checked = await validation.checkCorrectionProducts("company-A", selected);
+  assert.deepEqual(JSON.parse(JSON.stringify(checked.unavailableItems)), [
+    { id: "deleted-1", name: "Deleted Product" },
+    { id: "inactive-1", name: "Inactive Product" },
+  ]);
+  assert.ok(requests.every((request) => request.options.cmp_id === "company-A"));
+  await assert.rejects(
+    validation.validateCorrectionProductsBeforeSubmit("company-A", selected),
+    /Deleted Product, Inactive Product/,
+  );
+
+  const failed = await failedCorrectionFixture();
+  const revisionsBefore = failed.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count;
+  const jobsBefore = failed.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count;
+  await assert.rejects(
+    validation.validateCorrectionProductsBeforeSubmit("company-A", selected),
+    /Product no longer available/,
+  );
+  assert.equal(failed.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, revisionsBefore);
+  assert.equal(failed.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, jobsBefore);
+
+  await assert.doesNotReject(validation.validateCorrectionProductsBeforeSubmit("company-A", [
+    item("valid-1", "Current Product"),
+    item("replacement-1", "Replacement Product"),
+  ]));
+  await assert.doesNotReject(validation.validateCorrectionProductsBeforeSubmit("company-A", [
+    item("valid-1", "Current Product"),
+  ]));
+  // Product source is not a rejection rule. The backend supports imported
+  // Product documents when their company-scoped identity still resolves.
+  await assert.doesNotReject(validation.validateCorrectionProductsBeforeSubmit("company-A", [
+    item("imported-legacy", "Imported Product"),
+  ]));
+
+  connectivityFailure = true;
+  await assert.rejects(
+    validation.validateCorrectionProductsBeforeSubmit("company-A", [item("valid-1", "Current Product")]),
+    /couldn't validate selected products/,
+  );
+  assert.equal(failed.db.prepare("SELECT COUNT(*) AS count FROM offline_submission_revisions").get().count, revisionsBefore);
+  assert.equal(failed.db.prepare("SELECT COUNT(*) AS count FROM sync_outbox").get().count, jobsBefore);
+});
+
 test("correction master validation requires explicit series replacement and charge removal", () => {
   const validation = loadTypeScript("../src/offline/vouchers/offlineSaleOrderCorrectionValidation.service.ts", {
     axios: { isAxiosError: () => false },
     "@/services/party.service": { partyService: {} },
+    "@/services/product.service": { productService: {} },
     "@/utils/additionalCharge": {
       chargeMatchesMaster: (charge, master) => charge.additionalChargeId === master._id ||
         charge._id === master._id || charge.option.trim().toLowerCase() === master.name.trim().toLowerCase(),
@@ -2272,7 +2386,7 @@ test("correction master validation requires explicit series replacement and char
   assert.doesNotThrow(() => validation.validateCorrectionMastersBeforeSubmit(draft, series, charges));
 });
 
-test("correction form enables only rejected series replacement and exposes unavailable charges", () => {
+test("correction form allows unavailable series replacement and organizes current issues", () => {
   const editSource = readFileSync(new URL("../src/app/sale-order-edit.tsx", import.meta.url), "utf8");
   const chargeSource = readFileSync(new URL(
     "../src/components/sale-order-create/AdditionalChargesSection.tsx", import.meta.url,
@@ -2280,7 +2394,16 @@ test("correction form enables only rejected series replacement and exposes unava
   assert.match(editSource, /correctionFailureCode === "SALE_ORDER_SERIES_UNAVAILABLE"/);
   assert.match(editSource, /voucherType|"saleOrder"/);
   assert.match(editSource, /validateCorrectionMastersBeforeSubmit/);
-  assert.match(chargeSource, /Unavailable · Remove this saved charge/);
+  assert.match(editSource, /validateCorrectionProductsBeforeSubmit/);
+  assert.match(editSource, /unavailableCorrectionProductIds/);
+  assert.match(editSource, /SaleOrderIssuesCard/);
+  assert.match(editSource, /buildCorrectionIssues/);
+  const itemSource = readFileSync(new URL(
+    "../src/components/sale-order-create/SaleOrderItemsSection.tsx", import.meta.url,
+  ), "utf8");
+  assert.match(itemSource, /needs replacement/);
+  assert.match(itemSource, /unavailableItemIds/);
+  assert.match(chargeSource, /<UnavailableBadge \/>/);
   assert.match(chargeSource, /Remove unavailable charge/);
 });
 

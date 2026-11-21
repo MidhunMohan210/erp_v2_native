@@ -42,6 +42,7 @@ function makeEnvironment(mastersComplete = false, authorizationReady = true) {
   let pendingRead = null;
   let generation = 1;
   let cacheClears = 0;
+  let transactionSyncRunning = false;
   const storage = {
     getItem: async (key) => {
       if (pendingRead) await pendingRead;
@@ -84,6 +85,7 @@ function makeEnvironment(mastersComplete = false, authorizationReady = true) {
     appMode: modeState,
     auth: { user: userId ? { _id: userId } : null, token: "test-token", isOfflineSession: false },
     company: { selectedCompany: companyId ? { _id: companyId } : null },
+    transactionSync: { isRunning: transactionSyncRunning },
   });
   const dispatch = (value) => {
     if (typeof value === "function") return value(dispatch, getState);
@@ -93,10 +95,25 @@ function makeEnvironment(mastersComplete = false, authorizationReady = true) {
   return {
     service, mode, saved, dispatch, getState,
     setContext: (user, company) => { userId = user; companyId = company; generation += 1; },
+    setTransactionSyncRunning: (isRunning) => { transactionSyncRunning = isRunning; },
     delayReads: (promise) => { pendingRead = promise; },
     cacheClears: () => cacheClears,
   };
 }
+
+test("app mode remains unchanged while transaction Sync All is running", async () => {
+  const env = makeEnvironment(true);
+  await env.dispatch(env.mode.restoreAppMode({ userId: "user-a", companyId: "company-a" }));
+  env.setTransactionSyncRunning(true);
+
+  assert.equal(
+    await env.dispatch(env.mode.switchAppMode("offline", { userId: "user-a", companyId: "company-a" })),
+    "unavailable",
+  );
+  assert.equal(env.getState().transactionSync.isRunning, true);
+  assert.equal(env.getState().appMode.mode, "online");
+  assert.equal(env.saved.size, 0);
+});
 
 test("new user and company contexts start Online, and their storage keys differ", async () => {
   const env = makeEnvironment();

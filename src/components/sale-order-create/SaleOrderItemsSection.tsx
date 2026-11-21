@@ -13,12 +13,14 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RemoveItemConfirmationSheet } from "@/components/sale-order-create/RemoveItemConfirmationSheet";
+import { UnavailableBadge } from "@/components/vouchers/UnavailableBadge";
 import type { SaleOrderItem, SaleOrderItemTotals } from "@/types/saleOrder";
 
 type SaleOrderItemsSectionProps = {
   items: SaleOrderItem[];
   totals: SaleOrderItemTotals;
   disabled?: boolean;
+  unavailableItemIds?: string[];
   isItemEditorOpen: boolean;
   onAddPress: () => void;
   onEdit: (item: SaleOrderItem) => void;
@@ -36,6 +38,7 @@ const PREVIEW_ITEM_COUNT = 3;
 type SaleOrderItemCardProps = {
   item: SaleOrderItem;
   disabled: boolean;
+  unavailable: boolean;
   onEdit: (item: SaleOrderItem) => void;
   onIncrement: (item: SaleOrderItem) => void;
   onDecrement: (item: SaleOrderItem) => void;
@@ -45,21 +48,23 @@ type SaleOrderItemCardProps = {
 function SaleOrderItemCard({
   item,
   disabled,
+  unavailable,
   onEdit,
   onIncrement,
   onDecrement,
   onRemove,
 }: SaleOrderItemCardProps) {
   return (
-    <View className="mb-2 rounded-2xl bg-slate-50 p-4">
+    <View accessibilityLabel={unavailable ? `${item.name}, needs replacement` : undefined}
+      className={`mb-2 rounded-2xl p-4 ${unavailable ? "border border-slate-100 bg-white" : "bg-slate-50"}`}>
       <View className="flex-row items-start">
         <View className="flex-1 pr-3">
-          <Text
-            numberOfLines={1}
-            className="text-[14px] font-extrabold text-slate-900"
-          >
-            {item.name}
-          </Text>
+          <View className="flex-row items-center">
+            <Text numberOfLines={1} className="shrink text-[14px] font-extrabold text-slate-900">
+              {item.name}
+            </Text>
+            {unavailable ? <UnavailableBadge /> : null}
+          </View>
           <Text className="mt-1 text-[11px] text-slate-500">
             Rate {formatMoney(item.rate)} · Tax {formatMoney(item.taxRate)}%
           </Text>
@@ -141,6 +146,7 @@ export function SaleOrderItemsSection({
   items,
   totals,
   disabled = false,
+  unavailableItemIds = [],
   isItemEditorOpen,
   onAddPress,
   onEdit,
@@ -155,6 +161,7 @@ export function SaleOrderItemsSection({
   const [itemPendingRemoval, setItemPendingRemoval] =
     useState<SaleOrderItem | null>(null);
   const previewItems = items.slice(0, PREVIEW_ITEM_COUNT);
+  const unavailableIds = new Set(unavailableItemIds);
 
   const handleEditFromAllItems = (item: SaleOrderItem) => {
     // Native modals are shown one at a time. Remember this origin so the full
@@ -231,6 +238,7 @@ export function SaleOrderItemsSection({
                 key={item.id}
                 item={item}
                 disabled={disabled}
+                unavailable={unavailableIds.has(item.id)}
                 onEdit={onEdit}
                 onIncrement={onIncrement}
                 onDecrement={onDecrement}
@@ -304,6 +312,7 @@ export function SaleOrderItemsSection({
                 <SaleOrderItemCard
                   item={item}
                   disabled={disabled}
+                  unavailable={unavailableIds.has(item.id)}
                   onEdit={handleEditFromAllItems}
                   onIncrement={onIncrement}
                   onDecrement={onDecrement}

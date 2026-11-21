@@ -12,6 +12,7 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAdditionalChargeListQuery, useOfflineSaleOrderAdditionalCharges } from "@/hooks/queries/additionalChargeQueries";
+import { UnavailableBadge } from "@/components/vouchers/UnavailableBadge";
 import type {
   AdditionalChargeAction,
   AdditionalChargeMaster,
@@ -37,6 +38,7 @@ type AdditionalChargesSectionProps = {
   disabled?: boolean;
   useSaleOrderCalculation?: boolean;
   showUnavailableSelected?: boolean;
+  unavailableSelectedCount?: number;
   onSave: (charges: SaleOrderAdditionalCharge[]) => void;
 };
 
@@ -95,6 +97,7 @@ export function AdditionalChargesSection({
   disabled = false,
   useSaleOrderCalculation = false,
   showUnavailableSelected = false,
+  unavailableSelectedCount = 0,
   onSave,
 }: AdditionalChargesSectionProps) {
   const insets = useSafeAreaInsets();
@@ -201,7 +204,7 @@ export function AdditionalChargesSection({
 
   return (
     <>
-      <View className="rounded-3xl bg-white px-5 py-4 shadow-sm">
+      <View className={`rounded-3xl bg-white px-5 py-4 shadow-sm ${unavailableSelectedCount > 0 ? "border border-slate-100" : ""}`}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Open additional charges"
@@ -214,7 +217,10 @@ export function AdditionalChargesSection({
             <ReceiptText color="#047857" size={19} strokeWidth={2.2} />
           </View>
           <View className="ml-3 flex-1 pr-2">
-            <Text className="text-[14px] font-bold text-slate-800">Additional charges</Text>
+            <View className="flex-row items-center">
+              <Text className="text-[14px] font-bold text-slate-800">Additional charges</Text>
+              {unavailableSelectedCount > 0 ? <UnavailableBadge /> : null}
+            </View>
             <Text numberOfLines={1} className="mt-0.5 text-[11px] text-slate-500">
               {selectedCharges.length > 0
                 ? `${selectedCharges.length} charge${selectedCharges.length === 1 ? "" : "s"} · ${previewText}`
@@ -299,17 +305,17 @@ export function AdditionalChargesSection({
                   {unavailableDraftCharges.map((charge) => (
                     <View
                       key={`unavailable-${charge._id}`}
-                      className="mb-3 rounded-2xl border border-rose-200 bg-rose-50 p-4"
+                      className="mb-3 rounded-2xl border border-slate-100 bg-white p-4"
                     >
                       <View className="flex-row items-start">
                         <View className="flex-1 pr-3">
-                          <Text className="text-[14px] font-extrabold text-rose-900">
-                            {charge.option || "Additional Charge"}
-                          </Text>
-                          <Text className="mt-1 text-[11px] font-semibold leading-4 text-rose-700">
-                            Unavailable · Remove this saved charge or select a current charge below.
-                          </Text>
-                          <Text className="mt-2 text-[12px] text-rose-900">
+                          <View className="flex-row items-center">
+                            <Text numberOfLines={1} className="shrink text-[14px] font-extrabold text-slate-900">
+                              {charge.option || "Additional Charge"}
+                            </Text>
+                            <UnavailableBadge />
+                          </View>
+                          <Text className="mt-2 text-[12px] text-slate-600">
                             Saved impact: {formatMoney(charge.finalValue)}
                           </Text>
                         </View>
@@ -318,9 +324,9 @@ export function AdditionalChargesSection({
                           accessibilityLabel={`Remove unavailable charge ${charge.option}`}
                           onPress={() => setDraftCharges((current) =>
                             current.filter((item) => item._id !== charge._id))}
-                          className="h-9 w-9 items-center justify-center rounded-full bg-rose-100"
+                          className="h-9 w-9 items-center justify-center rounded-full bg-slate-100"
                         >
-                          <Trash2 color="#be123c" size={17} strokeWidth={2.2} />
+                          <Trash2 color="#64748b" size={17} strokeWidth={2.2} />
                         </Pressable>
                       </View>
                     </View>

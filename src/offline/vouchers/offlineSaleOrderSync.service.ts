@@ -312,6 +312,26 @@ export async function syncPendingSaleOrders(
           return { status: "stopped", syncedCount, reason: "access_changed" };
         }
         if (classification.action === "failed") {
+          // This is a separate current-master check, never another server-rejection event.
+          // Its failure cannot change the committed sync outcome or FIFO handling.
+          try {
+            const [{ getOfflineSaleOrderDetail }, { verifySavedCorrectionIssues }] = await Promise.all([
+              import("@/offline/vouchers/offlineSaleOrderRead.service"),
+              import("@/offline/vouchers/saleOrderCorrectionIssues.service"),
+            ]);
+            const detail = await getOfflineSaleOrderDetail(userId, companyId, job.localId, true);
+            if (detail.canCorrect) {
+              await verifySavedCorrectionIssues(
+                userId, companyId, job.localId, detail.requestId, detail.saleOrder,
+              );
+            }
+          } catch {
+            // Details can retry later; a last verified snapshot remains intact.
+            try {
+              const { markCorrectionIssueSnapshotStale } = await import("@/offline/vouchers/saleOrderCorrectionIssues.service");
+              await markCorrectionIssueSnapshotStale(userId, companyId, job.localId, job.requestId);
+            } catch { /* Optional issue storage must not alter sync. */ }
+          }
           report({ type: "failed", localId: job.localId });
           continue;
         }

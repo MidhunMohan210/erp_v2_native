@@ -138,6 +138,7 @@ export type TransactionSyncSummary = {
 
 export type SaleOrderSyncRow = {
   localId: string;
+  requestId: string;
   voucherDate: string;
   amount: number;
   status: "pending" | "synced" | "uncertain" | "failed" | "manual_review" | "cancelled";
@@ -415,14 +416,15 @@ export async function listSaleOrderSyncRows(
   return withOfflineDatabase(userId, async (database) => {
     await assertTransactionSyncReadAccess(userId, companyId);
     const rows = await database.getAllAsync<{
-      local_id: string; voucher_date: string; amount: number;
+      local_id: string; request_id: string; voucher_date: string; amount: number;
       voucher_status: string; sync_status: string;
       server_voucher_number: string | null; error_details: string | null;
     }>(
-      `SELECT v.local_id, v.voucher_date, v.amount, v.voucher_status,
+      `SELECT v.local_id, v.request_id, v.voucher_date, v.amount, v.voucher_status,
          v.sync_status, v.server_voucher_number, o.error_details
        FROM offline_vouchers v LEFT JOIN sync_outbox o
          ON o.voucher_local_id = v.local_id AND o.operation = 'create'
+           AND o.status <> 'superseded'
        WHERE v.user_id = ? AND v.company_id = ? AND v.voucher_type = 'sale_order'
        ORDER BY v.created_at DESC, v.local_id DESC`,
       userId, companyId,
@@ -437,6 +439,7 @@ export async function listSaleOrderSyncRows(
       else status = "pending";
       return {
         localId: row.local_id,
+        requestId: row.request_id,
         voucherDate: row.voucher_date,
         amount: row.amount,
         status,

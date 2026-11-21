@@ -1,6 +1,5 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { BottomSheetModal } from "@gorhom/bottom-sheet";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Building2, Check, CircleAlert, FileText } from "lucide-react-native";
@@ -8,10 +7,10 @@ import { Building2, Check, CircleAlert, FileText } from "lucide-react-native";
 import { PageError } from "@/components/feedback/PageError";
 import { PageLoader } from "@/components/feedback/PageLoader";
 import { ScreenHeader } from "@/components/ScreenHeader";
-import { SaleOrderFailureSheet } from "@/components/vouchers/SaleOrderFailureSheet";
 import { useSaleOrderSyncRowsQuery } from "@/hooks/queries/transactionSyncQueries";
 import { getOfflineLocalReference } from "@/offline/vouchers/offlineSaleOrderRead.service";
 import type { SaleOrderSyncRow } from "@/offline/vouchers/offlineVoucherRepository";
+import { issueFieldsDescription, type CorrectionIssueSnapshot } from "@/offline/vouchers/saleOrderCorrectionIssues.service";
 import { useAppSelector } from "@/store/hooks";
 import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 
@@ -50,7 +49,8 @@ function statusBadgeColors(status: SaleOrderSyncRow["status"]) {
 }
 
 function SyncOrderRow({ order, shaded, onFailedPress }: {
-  order: SaleOrderSyncRow; shaded: boolean; onFailedPress: (order: SaleOrderSyncRow) => void;
+  order: SaleOrderSyncRow & { issueSnapshot: CorrectionIssueSnapshot | null };
+  shaded: boolean; onFailedPress: (order: SaleOrderSyncRow) => void;
 }) {
   const badgeColors = statusBadgeColors(order.status);
   const failed = order.status === "failed";
@@ -75,7 +75,18 @@ function SyncOrderRow({ order, shaded, onFailedPress }: {
           ₹{Number(order.amount).toFixed(2)}
         </Text>
       </View>
-      {order.reason ? (
+      {failed && order.issueSnapshot?.issues.length ? (
+        <View className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5">
+          <Text className="text-[12px] font-bold text-amber-900">
+            {order.issueSnapshot.issues.length} {order.issueSnapshot.issues.length === 1 ? "issue" : "issues"} need attention
+          </Text>
+          <Text numberOfLines={2} className="mt-0.5 text-[11px] leading-4 text-amber-800">
+            Check {issueFieldsDescription(order.issueSnapshot.issues)}. Other selections may also need checking.
+          </Text>
+          {order.issueSnapshot.stale ? <Text className="mt-1 text-[10px] text-amber-800">May be outdated · View issues to check again</Text> : null}
+          <Text className="mt-1 text-[11px] font-bold text-[#134074]">View issues →</Text>
+        </View>
+      ) : order.reason ? (
         <View className="mt-3 flex-row items-start gap-2">
           <CircleAlert color="#b45309" size={15} />
           <Text className="min-w-0 flex-1 text-[12px] leading-5 text-amber-900">
@@ -87,7 +98,7 @@ function SyncOrderRow({ order, shaded, onFailedPress }: {
   );
   if (failed) {
     return (
-      <Pressable accessibilityRole="button" accessibilityLabel="View failed sale order reason"
+      <Pressable accessibilityRole="button" accessibilityLabel="View sale order issues"
         onPress={() => onFailedPress(order)}
         className={`border-b border-[#E3EAF2] px-3 py-4 ${shaded ? "bg-[#F7F9FC]" : "bg-white"}`}>
         {content}
@@ -100,8 +111,6 @@ function SyncOrderRow({ order, shaded, onFailedPress }: {
 export default function SaleOrderSyncScreen() {
   const [filter, setFilter] = useState<SyncFilter>("all");
   const router = useRouter();
-  const failureSheetRef = useRef<BottomSheetModal>(null);
-  const [selectedFailure, setSelectedFailure] = useState<SaleOrderSyncRow | null>(null);
   const insets = useSafeAreaInsets();
   const userId = useAppSelector((state) => state.auth.user?._id ?? "");
   const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated);
@@ -124,13 +133,7 @@ export default function SaleOrderSyncScreen() {
   ];
   const openFailure = (order: SaleOrderSyncRow) => {
     if (order.status !== "failed") return;
-    setSelectedFailure(order);
-    failureSheetRef.current?.present();
-  };
-  const seeDetails = () => {
-    if (!selectedFailure) return;
-    failureSheetRef.current?.dismiss();
-    router.push({ pathname: "/sale-order-detail", params: { id: selectedFailure.localId, local: "1" } });
+    router.push({ pathname: "/sale-order-detail", params: { id: order.localId, local: "1" } });
   };
 
   return (
@@ -213,13 +216,6 @@ export default function SaleOrderSyncScreen() {
           </ScrollView>
         </View>
       )}
-      <SaleOrderFailureSheet
-        sheetRef={failureSheetRef}
-        voucherNumber={selectedFailure?.voucherNumber ?? "Number Pending"}
-        amount={selectedFailure?.amount ?? 0}
-        reason={selectedFailure?.failureReason ?? "Server rejected this order. Review its details."}
-        onSeeDetails={seeDetails}
-      />
     </View>
   );
 }

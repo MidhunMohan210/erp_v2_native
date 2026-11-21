@@ -5,12 +5,18 @@ import type {
 } from "@/types/saleOrder";
 import type { SaleTaxType } from "@/types/voucher";
 
+export type ChargeIdentity = {
+  additionalChargeId: string | null;
+  _id: string;
+  option: string;
+};
+
 function toNumber(value: number | string | undefined): number {
   return Number(value) || 0;
 }
 
 export function chargeMatchesMaster(
-  charge: SaleOrderAdditionalCharge,
+  charge: ChargeIdentity,
   master: AdditionalChargeMaster,
 ): boolean {
   const chargeName = charge.option.trim().toLowerCase();

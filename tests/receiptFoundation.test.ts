@@ -1070,8 +1070,13 @@ test("Receipt Create submits directly and uses shared pending submission recover
   assert.match(createSource, /dispatch\(clearReceiptDraft\(\)\)/);
   assert.match(createSource, /response\.idempotent_replay/);
   assert.match(createSource, /status === 409/);
-  assert.match(createSource, /markRecoverableFailure\(payload, "conflict"\)/);
-  assert.match(createSource, /markRecoverableFailure\(payload, "uncertain"\)/);
+  assert.match(
+    createSource,
+    /const markRecoverableFailure = async \([\s\S]{0,180}context: VoucherOperationContext,[\s\S]{0,100}\) => \{[\s\S]{0,100}if \(!isVoucherContextActive\(context\)\) return;/,
+  );
+  assert.match(createSource, /const context = createVoucherOperationContext\(userId, companyId\)/);
+  assert.match(createSource, /markRecoverableFailure\(payload, "conflict", context\)/);
+  assert.match(createSource, /markRecoverableFailure\(payload, "uncertain", context\)/);
   assert.match(createSource, /isSubmittingRef\.current/);
   assert.match(createSource, /router\.replace\(\{ pathname: "\/receipt-detail"/);
   assert.doesNotMatch(createSource, /receiptSubmissionRecoveryService/);

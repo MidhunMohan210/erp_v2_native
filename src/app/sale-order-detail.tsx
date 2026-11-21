@@ -12,7 +12,7 @@ import {
   UserRound,
 } from "lucide-react-native";
 import { BottomSheetModal } from "@gorhom/bottom-sheet";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { toast } from "sonner-native";
@@ -23,6 +23,7 @@ import { PageLoader } from "@/components/feedback/PageLoader";
 import { PrintFormatSheet } from "@/components/saleOrderPrint/PrintFormatSheet";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { VoucherCancellationSheet } from "@/components/vouchers/VoucherCancellationSheet";
+import { SaleOrderIssuesCard } from "@/components/vouchers/SaleOrderIssuesCard";
 import { TallyProtectionNotice } from "@/components/vouchers/TallyProtectionNotice";
 import {
   VoucherDetailCard,
@@ -39,6 +40,7 @@ import { useOfflineSaleOrderDetailQuery } from "@/hooks/queries/offlineSaleOrder
 import { invalidateTodayTransactions } from "@/hooks/queries/voucherQueries";
 import { cancelUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineVoucherRepository";
 import { getOfflineSaleOrderSyncLabel } from "@/offline/vouchers/offlineSaleOrderRead.service";
+import { markCorrectionIssueSnapshotStale, readCorrectionIssueSnapshot, verifySavedCorrectionIssues } from "@/offline/vouchers/saleOrderCorrectionIssues.service";
 import {
   checkCorrectionBackendReachability,
   correctionReachabilityMessage,
@@ -145,6 +147,30 @@ export default function SaleOrderDetailScreen() {
     userId, companyId, saleOrderId, isOffline && (masterMode === "offline" || masterMode === "online"),
     masterMode === "online",
   );
+  const correctionIssuesQuery = useQuery({
+    queryKey: ["sale-order-correction-issues", userId, companyId, saleOrderId,
+      offlineQuery.data?.requestId, offlineQuery.data?.updatedAt],
+    enabled: Boolean(userId && companyId && saleOrderId &&
+      offlineQuery.data?.canCorrect),
+    retry: false,
+    queryFn: async () => {
+      const detail = offlineQuery.data!;
+      const previous = await readCorrectionIssueSnapshot(userId, companyId, saleOrderId, detail.requestId);
+      if (masterMode !== "online") return { snapshot: previous, stale: true };
+      try {
+        const snapshot = await verifySavedCorrectionIssues(
+          userId, companyId, saleOrderId, detail.requestId, detail.saleOrder,
+        );
+        await queryClient.invalidateQueries({ queryKey: ["transaction-sync", "sale-orders", userId, companyId] });
+        return { snapshot, stale: false };
+      } catch {
+        // An incomplete or offline check cannot replace the last complete check.
+        const snapshot = await markCorrectionIssueSnapshotStale(userId, companyId, saleOrderId, detail.requestId);
+        await queryClient.invalidateQueries({ queryKey: ["transaction-sync", "sale-orders", userId, companyId] });
+        return { snapshot: snapshot ?? previous, stale: true };
+      }
+    },
+  });
   const cancelSaleOrderMutation = useMutation({
     mutationFn: () =>
       saleOrderService.cancelSaleOrder(saleOrderId, {
@@ -415,7 +441,17 @@ export default function SaleOrderDetailScreen() {
             <VoucherDetailRow label="Local ID" value={offlineQuery.data?.localReference ?? ""} />
           </View>
         ) : null}
-        {isOffline && offlineQuery.data?.syncStatus === "failed" ? (
+        {isOffline && offlineQuery.data?.syncStatus === "failed" && offlineQuery.data.canCorrect ? (
+          <SaleOrderIssuesCard
+            issues={correctionIssuesQuery.data?.snapshot?.issues ?? []}
+            verifiedAt={correctionIssuesQuery.data?.snapshot?.verifiedAt}
+            stale={correctionIssuesQuery.data?.stale || correctionIssuesQuery.data?.snapshot?.stale || masterMode !== "online"}
+            checking={correctionIssuesQuery.isPending && masterMode === "online"}
+            note={offlineQuery.data.failureReason
+              ? `Original rejection: ${offlineQuery.data.failureReason}` : undefined}
+          />
+        ) : null}
+        {isOffline && offlineQuery.data?.syncStatus === "failed" && !offlineQuery.data.canCorrect ? (
           <View className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 p-4">
             <Text className="text-[13px] font-bold text-rose-800">Server rejected this Sale Order</Text>
             <Text className="mt-1 text-[12px] leading-5 text-rose-700">

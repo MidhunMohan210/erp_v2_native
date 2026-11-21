@@ -509,7 +509,7 @@ export default function CustomerCreateScreen() {
       partyType: "party",
       accountGroup: values.accountGroup,
       subGroup: (values.subGroup || "").trim(),
-      mobileNumber: values.mobileNumber.trim(),
+      mobileNumber: (values.mobileNumber ?? "").trim(),
       emailID: (values.emailID || "").trim(),
       gstNo: (values.gstNo || "").trim(),
       panNo: (values.panNo || "").trim(),
@@ -685,7 +685,7 @@ export default function CustomerCreateScreen() {
               render={({ field: { onChange, value } }) => (
                 <InputField
                   label="Mobile Number"
-                  value={value}
+                  value={value ?? ""}
                   onChangeText={onChange}
                   placeholder="Enter mobile number"
                   keyboardType="phone-pad"

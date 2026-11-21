@@ -2,6 +2,7 @@ import { Pressable, Text, View } from "react-native";
 import { ChevronDown, Hash } from "lucide-react-native";
 
 import { formatVoucherSeriesNumber } from "@/services/voucherSeries.service";
+import { UnavailableBadge } from "@/components/vouchers/UnavailableBadge";
 import type { VoucherSeriesItem } from "@/types/voucher";
 
 type VoucherSeriesSelectorProps = {
@@ -9,6 +10,7 @@ type VoucherSeriesSelectorProps = {
   onPress: () => void;
   disabled?: boolean;
   displayNumber?: string;
+  unavailable?: boolean;
 };
 
 /**
@@ -20,12 +22,13 @@ export function VoucherSeriesSelector({
   onPress,
   disabled = false,
   displayNumber,
+  unavailable = false,
 }: VoucherSeriesSelectorProps) {
   return (
     <View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Select voucher series"
+        accessibilityLabel={unavailable ? "Voucher series unavailable, select another series" : "Select voucher series"}
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={onPress}
@@ -35,7 +38,10 @@ export function VoucherSeriesSelector({
           <Hash color="#4f46e5" size={18} strokeWidth={2.2} />
         </View>
         <View className="ml-3 flex-1">
-          <Text className="text-[11px] font-medium text-slate-500">Voucher series</Text>
+          <View className="flex-row items-center">
+            <Text className="text-[11px] font-medium text-slate-500">Voucher series</Text>
+            {unavailable ? <UnavailableBadge /> : null}
+          </View>
           <Text className="mt-0.5 text-[14px] font-bold text-slate-900" numberOfLines={1}>
             {selectedSeries.seriesName}
           </Text>

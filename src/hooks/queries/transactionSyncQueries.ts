@@ -5,6 +5,7 @@ import {
   getTransactionSyncSummary,
   listSaleOrderSyncRows,
 } from "@/offline/vouchers/offlineVoucherRepository";
+import { readCorrectionIssueSnapshots } from "@/offline/vouchers/saleOrderCorrectionIssues.service";
 
 export function useTransactionSyncAccessQuery(
   userId: string,
@@ -44,7 +45,12 @@ export function useSaleOrderSyncRowsQuery(
 ) {
   return useQuery({
     queryKey: ["transaction-sync", "sale-orders", userId, companyId],
-    queryFn: () => listSaleOrderSyncRows(userId, companyId),
+    queryFn: async () => {
+      const rows = await listSaleOrderSyncRows(userId, companyId);
+      const failed = rows.filter((row) => row.status === "failed");
+      const snapshots = await readCorrectionIssueSnapshots(userId, companyId, failed);
+      return rows.map((row) => ({ ...row, issueSnapshot: snapshots[row.localId] ?? null }));
+    },
     enabled: enabled && Boolean(userId) && Boolean(companyId),
     refetchOnMount: "always",
   });

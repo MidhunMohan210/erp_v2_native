@@ -388,3 +388,75 @@ series and existing update behavior. Web references:
 `frontend/src/components/sales/create/AdditionalChargesSection.jsx`,
 `frontend/src/pages/sales/SaleOrderEditPage.jsx`, and
 `frontend/src/api/services/saleOrder.service.js`.
+
+## E4-F4: Failed correction products
+
+When correction loads, each saved product identity is checked through a fresh
+company-scoped Product detail request. This intentionally does not use the
+cached or paginated Product list: the backend accepts supported manual, Tally,
+and legacy Product sources for an offline Sale Order and does not require a
+stock row. A missing identity, cross-company result, deleted record, or
+inactive record is marked **Product no longer available** on its saved order
+line. Multiple unavailable lines remain visible and can be removed; the normal
+online Product selector can add a valid replacement. Nothing is removed or
+replaced automatically.
+
+Save & Submit repeats a direct detail request for every distinct selected
+product before reconciliation starts. It lists every unavailable item and
+blocks submission while any remain. A network or server failure also blocks
+submission and leaves the Redux draft and existing Failed SQLite revision
+unchanged. Product validation therefore finishes before correction can create
+a request ID, submission revision, or outbox Create job.
+
+After validation succeeds, the existing correction service still performs
+verification and only a verified `not_found` activates one new revision. The
+logical local ID, `offline_voucher_id`, original `offline_created_at`, prior
+revisions, FIFO position, and idempotency behavior are unchanged. The optional
+unavailable-product props default to empty, so normal online Sale Order Create
+and Edit keep their existing behavior.
+
+Backend references: `backend/controllers/productController.js` for the
+company-scoped Product detail contract and deleted-product filtering, and
+`backend/services/saleOrder.service.js` for offline Product identity,
+company, frozen-tax, and imported-source acceptance rules. Web UI references
+remain `frontend/src/pages/sales/SaleOrderEditPage.jsx` and
+`frontend/src/api/services/saleOrder.service.js`; the persisted Failed-order
+correction workflow is Native-specific.
+
+## Failed order issue visibility
+
+After a definite, correctable Failed result, Native checks the saved customer,
+each distinct saved Product, current additional-charge masters, and the saved
+voucher series. The existing customer and Product detail checks, charge matching
+rule, and Sale Order series API are reused. A complete check produces one issue
+per affected customer, Product, charge, or series and stores a last-verified
+time. A failed check leaves the previous verified result intact and marks it as
+possibly outdated. These checks never create E3 events or change the original
+backend rejection in `sync_outbox.error_details`; Sync History remains separate
+and immutable. Only Failed orders that pass the existing `canCorrect` guard
+show actionable issues. Uncertain and Manual Review keep their own guidance.
+
+The issue snapshot uses AsyncStorage with a user, company, and local-order key
+plus the active request ID. It contains only issue descriptions and the check
+time, not a Redux draft or server master list. Sync reads snapshots in one
+batch without network calls per rendered row. Detail checks saved values again
+when online and shows every issue in the shared card. Edit uses the same issue
+builder against its live Redux draft so the count responds to changes; unsaved
+form changes never write a snapshot. Save & Submit retains its fresh validation,
+and a successful correction clears the old snapshot. The active request ID
+also prevents an old snapshot from appearing on a new revision. No SQLite
+migration, request-ID, revision, FIFO, idempotency, or production upload-rule
+change was needed.
+
+Web references: `frontend/src/pages/sales/SaleOrderEditPage.jsx`,
+`frontend/src/components/transactions/details/SaleOrderDetailView.jsx`,
+`frontend/src/api/services/saleOrder.service.js`,
+`frontend/src/store/slices/transactionSlice.js`, and
+`backend/services/saleOrder.service.js`. The issue snapshot, local Sync list,
+and correction flow are Native-specific. The web Update path is unchanged.
+
+Edit & Correct now marks unavailable customer, series, product, and charge
+selections with a compact badge inside their normal white or neutral cards.
+The Issues to fix card remains the single place for correction instructions.
+The selector actions, disabled states, draft validation, and Save & Submit
+checks are unchanged.
