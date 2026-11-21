@@ -290,6 +290,12 @@ export default function SaleOrderDetailScreen() {
   }
 
   const saleOrder = isOffline ? offlineQuery.data!.saleOrder : saleOrderQuery.data!;
+  let displayedStatus: string = saleOrder.status;
+  if (isOffline && offlineQuery.data) {
+    displayedStatus = offlineQuery.data.syncStatus === "manual_review"
+      ? "Manual Review"
+      : getOfflineSaleOrderSyncLabel(offlineQuery.data.syncStatus, saleOrder.status);
+  }
   const totals = saleOrder.totals;
   const party = saleOrder.party_snapshot;
   const despatch = saleOrder.despatch_details;
@@ -426,9 +432,7 @@ export default function SaleOrderDetailScreen() {
         <VoucherDetailHero
           voucherType="Sale order"
           voucherNumber={saleOrder.voucher_number}
-          status={isOffline && offlineQuery.data
-            ? getOfflineSaleOrderSyncLabel(offlineQuery.data.syncStatus, saleOrder.status)
-            : saleOrder.status}
+          status={displayedStatus}
           statusTone={saleOrder.status === "cancelled" ? "cancelled" :
             isOffline && offlineQuery.data?.syncStatus === "synced" ? "active" :
             isOffline || saleOrder.status === "converted" ? "warning" : "active"}
@@ -463,6 +467,9 @@ export default function SaleOrderDetailScreen() {
           <View className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
             <Text className="text-[13px] font-bold text-amber-900">Manual review required</Text>
             <Text className="mt-1 text-[12px] leading-5 text-amber-800">
+              {offlineQuery.data.manualReviewReason}
+            </Text>
+            <Text className="mt-2 text-[12px] leading-5 text-amber-800">
               This order is read-only. Contact support and share the local reference shown above.
             </Text>
           </View>

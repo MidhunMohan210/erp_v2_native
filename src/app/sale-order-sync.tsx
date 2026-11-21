@@ -48,12 +48,13 @@ function statusBadgeColors(status: SaleOrderSyncRow["status"]) {
   return { background: "bg-slate-100", text: "text-slate-600" };
 }
 
-function SyncOrderRow({ order, shaded, onFailedPress }: {
+function SyncOrderRow({ order, shaded, onDetailsPress }: {
   order: SaleOrderSyncRow & { issueSnapshot: CorrectionIssueSnapshot | null };
-  shaded: boolean; onFailedPress: (order: SaleOrderSyncRow) => void;
+  shaded: boolean; onDetailsPress: (order: SaleOrderSyncRow) => void;
 }) {
   const badgeColors = statusBadgeColors(order.status);
   const failed = order.status === "failed";
+  const canOpenDetails = failed || order.status === "manual_review";
   const content = (
     <>
       <View className="flex-row items-start justify-between gap-3">
@@ -94,12 +95,16 @@ function SyncOrderRow({ order, shaded, onFailedPress }: {
           </Text>
         </View>
       ) : null}
+      {order.status === "manual_review" ? (
+        <Text className="mt-2 text-[11px] font-bold text-[#134074]">View details →</Text>
+      ) : null}
     </>
   );
-  if (failed) {
+  if (canOpenDetails) {
     return (
-      <Pressable accessibilityRole="button" accessibilityLabel="View sale order issues"
-        onPress={() => onFailedPress(order)}
+      <Pressable accessibilityRole="button"
+        accessibilityLabel={failed ? "View sale order issues" : "View Manual Review sale order details"}
+        onPress={() => onDetailsPress(order)}
         className={`border-b border-[#E3EAF2] px-3 py-4 ${shaded ? "bg-[#F7F9FC]" : "bg-white"}`}>
         {content}
       </Pressable>
@@ -131,8 +136,8 @@ export default function SaleOrderSyncScreen() {
     { key: "attention", label: "Attention", count: allOrders.filter((order) => matchesFilter(order, "attention")).length },
     { key: "synced", label: "Synced", count: allOrders.filter((order) => order.status === "synced").length },
   ];
-  const openFailure = (order: SaleOrderSyncRow) => {
-    if (order.status !== "failed") return;
+  const openDetails = (order: SaleOrderSyncRow) => {
+    if (order.status !== "failed" && order.status !== "manual_review") return;
     router.push({ pathname: "/sale-order-detail", params: { id: order.localId, local: "1" } });
   };
 
@@ -209,7 +214,7 @@ export default function SaleOrderSyncScreen() {
             ) : (
               <View className="border-t border-[#E3EAF2]">
                 {visibleOrders.map((order, index) => (
-                  <SyncOrderRow key={order.localId} order={order} shaded={index % 2 === 1} onFailedPress={openFailure} />
+                  <SyncOrderRow key={order.localId} order={order} shaded={index % 2 === 1} onDetailsPress={openDetails} />
                 ))}
               </View>
             )}

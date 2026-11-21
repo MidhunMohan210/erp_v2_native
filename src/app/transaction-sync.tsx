@@ -5,7 +5,7 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ArrowRight, Building2, CheckCircle2, CircleAlert, Clock3,
-  ListChecks, RefreshCw, ScrollText, ShieldAlert,
+  ListChecks, LogIn, RefreshCw, ScrollText, ShieldAlert,
 } from "lucide-react-native";
 import { toast } from "sonner-native";
 
@@ -20,6 +20,7 @@ import { runTransactionSyncAll } from "@/offline/vouchers/transactionSyncRun.ser
 import { getOfflineLocalReference } from "@/offline/vouchers/offlineSaleOrderRead.service";
 import type { SaleOrderSyncResult } from "@/offline/vouchers/offlineSaleOrderSync.service";
 import { getCurrentAuthGeneration } from "@/services/authSessionGeneration";
+import { store } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 
@@ -116,9 +117,18 @@ export default function TransactionSyncScreen() {
 
   const handleSyncAll = async () => {
     if (!canSync) return;
+    const runGeneration = getCurrentAuthGeneration();
     const result = await runTransactionSyncAll(userId, companyId);
     if (result.reason === "access_changed" && !sync.isRunning) {
-      toast.error("Online company access is no longer available.");
+      // The API interceptor clears auth for HTTP 401. A still-authenticated
+      // user instead needs to resolve access to the selected company.
+      const currentAuth = store.getState().auth;
+      if (!currentAuth.isAuthenticated) {
+        toast.error("Session expired. Please sign in again.");
+      } else if (currentAuth.user?._id === userId &&
+                 getCurrentAuthGeneration() === runGeneration) {
+        toast.error("Online company access is no longer available.");
+      }
     }
   };
 
@@ -126,8 +136,33 @@ export default function TransactionSyncScreen() {
     <View className="flex-1 bg-white">
       <ScreenHeader title="Transaction Sync" />
       {!isAuthenticated || !userId ? (
-        <View className="px-5 pt-5">
-          <Text className="text-slate-500">Sign in to view local transactions.</Text>
+        <View className="flex-1 justify-center bg-[#F5F7FB] px-5 pb-16">
+          <View className="rounded-[24px] border border-[#E3EAF2] bg-white px-6 py-7 shadow-sm">
+            <View className="h-14 w-14 items-center justify-center rounded-2xl bg-[#EDF3F8]">
+              <ShieldAlert color="#134074" size={27} strokeWidth={1.9} />
+            </View>
+            <Text className="mt-5 text-[21px] font-extrabold text-[#17203a]">
+              Session expired
+            </Text>
+            <Text className="mt-2 text-[14px] leading-6 text-slate-600">
+              Sign in again to resume synchronization.
+            </Text>
+            <View className="mt-5 flex-row items-start rounded-2xl bg-[#F1F6FA] px-4 py-3">
+              <CheckCircle2 color="#134074" size={18} strokeWidth={2} />
+              <Text className="ml-2 flex-1 text-[12px] leading-5 text-slate-600">
+                Your saved offline orders remain on this device.
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Go to Login"
+              onPress={() => router.replace("/(auth)/login")}
+              className="mt-6 min-h-12 flex-row items-center justify-center rounded-2xl bg-[#134074] px-5 py-3 active:opacity-90"
+            >
+              <LogIn color="#ffffff" size={18} strokeWidth={2.1} />
+              <Text className="ml-2 text-[14px] font-bold text-white">Go to Login</Text>
+            </Pressable>
+          </View>
         </View>
       ) : isCompanyLoading ? (
         <PageLoader message="Loading company..." />

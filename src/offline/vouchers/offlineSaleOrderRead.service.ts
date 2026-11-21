@@ -1,5 +1,5 @@
 import { withOfflineDatabase } from "@/offline/database/database";
-import { assertOfflineVoucherAccess, assertOnlineSaleOrderSyncAccess } from "@/offline/vouchers/offlineVoucherRepository";
+import { assertOfflineVoucherAccess, assertOnlineSaleOrderSyncAccess, getSaleOrderManualReviewReason } from "@/offline/vouchers/offlineVoucherRepository";
 import type { SaleOrderSyncErrorEvent, SaleOrderSyncEventType } from "@/offline/vouchers/offlineVoucherRepository";
 import { canEditUnattemptedOfflineSaleOrder } from "@/offline/vouchers/offlineSaleOrderEligibility";
 import type { OfflineCreateJobState } from "@/offline/vouchers/offlineSaleOrderEligibility";
@@ -48,6 +48,7 @@ export type OfflineSaleOrderDetail = {
   outboxId: string | null;
   updatedAt: string;
   failureReason: string | null;
+  manualReviewReason: string | null;
   syncEvents: SaleOrderSyncErrorEvent[];
 };
 
@@ -313,17 +314,20 @@ export async function getOfflineSaleOrderDetail(
         final_amount: payload.finalAmount,
       },
     };
-    const activeJob = jobs.find((job) => job.operation === "create");
+    const activeJob = jobs.find((job) => job.operation === "create" && job.status !== "superseded");
     const failureReason = row.sync_status === "failed"
       ? storedSaleOrderErrorMessage(activeJob?.error_details ?? null) : null;
     const canCorrect = row.sync_status === "failed" &&
       canCorrectStoredSaleOrderError(activeJob?.error_details ?? null);
+    const manualReviewReason = row.sync_status === "manual_review"
+      ? getSaleOrderManualReviewReason(activeJob?.error_details ?? null) : null;
     return {
       saleOrder, localReference: getOfflineLocalReference(row.local_id),
       syncStatus: row.sync_status, canEdit, canCorrect, canCancel: canEdit,
       requestId: row.request_id, outboxId: canEdit ? jobs[0].id : null,
       updatedAt: row.updated_at,
       failureReason,
+      manualReviewReason,
       syncEvents,
     };
   });

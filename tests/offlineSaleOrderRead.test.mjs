@@ -58,6 +58,12 @@ function createEnvironment() {
     } },
     "@/offline/vouchers/offlineVoucherRepository": {
       assertOnlineSaleOrderSyncAccess: async () => undefined,
+      getSaleOrderManualReviewReason: (errorDetails) => {
+        const details = JSON.parse(errorDetails || "null");
+        return details?.response?.data?.outcome === "conflicting"
+          ? "Server request conflicts with this saved order."
+          : "Review this order before syncing again.";
+      },
       assertOfflineVoucherAccess: async (userId, companyId) => {
         if (!allowed || userId !== "user-A" || companyId !== "company-A") {
           throw new Error("Offline authorization is unavailable for this company.");
@@ -244,6 +250,53 @@ test("Detail shows newest event history first and refreshes never create duplica
   assert.deepEqual(second.syncEvents.map((event) => event.eventId), ["event-new", "event-old"]);
   assert.equal(env.db.prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 2);
   assert.equal(env.db.prepare("SELECT COUNT(*) AS count FROM offline_vouchers").get().count, 1);
+});
+
+test("Manual Review detail keeps the original order and complete history read-only", async () => {
+  const env = createEnvironment(); await env.ready;
+  insert(env.db, "local-review", "user-A", "company-A", "2026-11-11");
+  env.db.prepare(`INSERT INTO sync_outbox
+    (id, voucher_local_id, voucher_type, status, error_details, created_at, updated_at)
+    VALUES ('job-review', 'local-review', 'sale_order', 'manual_review', ?, 'now', 'now')`)
+    .run(JSON.stringify({ response: { data: { outcome: "conflicting" } } }));
+  env.db.exec("UPDATE offline_vouchers SET sync_status = 'manual_review' WHERE local_id = 'local-review'");
+  for (const [id, type, message, time] of [
+    ["event-1", "server_rejection", "The request could not be accepted.", "2026-11-20T10:00:00.000Z"],
+    ["event-2", "reconciliation_conflict", "The saved order needs support.", "2026-11-20T11:00:00.000Z"],
+  ]) {
+    env.db.prepare(`INSERT INTO offline_sync_error_events
+      (event_id, voucher_local_id, event_type, safe_message, created_at)
+      VALUES (?, 'local-review', ?, ?, ?)`).run(id, type, message, time);
+  }
+  const detail = await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-review", true);
+  assert.equal(detail.syncStatus, "manual_review");
+  assert.equal(detail.manualReviewReason, "Server request conflicts with this saved order.");
+  assert.equal(detail.saleOrder.party_snapshot.name, "Snapshot Customer");
+  assert.equal(detail.saleOrder.items[0].item_name, "Snapshot Product");
+  assert.equal(detail.saleOrder.items[0].rate, 100);
+  assert.deepEqual(detail.syncEvents.map((event) => event.eventId), ["event-2", "event-1"]);
+  assert.equal(detail.canEdit, false);
+  assert.equal(detail.canCorrect, false);
+  assert.equal(detail.canCancel, false);
+  assert.equal(detail.outboxId, null);
+  await env.service.getOfflineSaleOrderDetail("user-A", "company-A", "local-review", true);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS count FROM offline_sync_error_events").get().count, 2);
+});
+
+test("Manual Review Sync row opens the existing read-only local detail route", () => {
+  const list = readFileSync(new URL("../src/app/sale-order-sync.tsx", import.meta.url), "utf8");
+  const detail = readFileSync(new URL("../src/app/sale-order-detail.tsx", import.meta.url), "utf8");
+  assert.match(list, /canOpenDetails = failed \|\| order\.status === "manual_review"/);
+  assert.match(list, /order\.status !== "failed" && order\.status !== "manual_review"/);
+  assert.match(list, /pathname: "\/sale-order-detail", params: \{ id: order\.localId, local: "1" \}/);
+  assert.match(detail, /offlineQuery\.data\.syncStatus === "manual_review"/);
+  assert.match(detail, /status=\{displayedStatus\}/);
+  assert.match(detail, /offlineQuery\.data\.manualReviewReason/);
+  assert.match(detail, /offlineQuery\.data\.syncEvents\.map/);
+  assert.match(detail, /isOffline && offlineQuery\.data\?\.canCorrect/);
+  assert.match(detail, /!offlineQuery\.data\?\.canEdit/);
+  assert.match(detail, /!offlineQuery\.data\?\.canCancel/);
+  assert.match(detail, /disabled=\{isOffline\}/);
 });
 
 test("cancelled Sale Orders remain in list history and show Cancelled in detail", async () => {

@@ -408,6 +408,11 @@ function syncReason(status: SaleOrderSyncRow["status"], errorDetails: string | n
   return null;
 }
 
+/** Keep the read-only detail reason consistent with the Sync list. */
+export function getSaleOrderManualReviewReason(errorDetails: string | null): string {
+  return syncReason("manual_review", errorDetails) ?? "Review this order before syncing again.";
+}
+
 /** Read every local Sale Order for this user and company, including cancelled history. */
 export async function listSaleOrderSyncRows(
   userId: string,

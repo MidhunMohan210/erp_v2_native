@@ -359,6 +359,22 @@ plus `backend/routes/saleOrder/saleOrderRoute.js`,
 `backend/services/saleOrder.service.js` for request-ID verification. The
 Axios, SQLite, and logout coordination is specific to Native.
 
+Transaction Sync now replaces its logged-out transaction view with a Session
+expired card and a direct Login action. It does not render prior-user counts or
+local references once authentication is revoked. When a manual run returns an
+access change after the 401 interceptor has cleared authentication, the screen
+shows a sign-in toast; an authenticated user still sees distinct company-access
+guidance. Saved offline orders, cleanup timing, and recovery state are unchanged.
+
+Manual Review rows in Sale Order Sync now open the existing local Detail route.
+Detail shows the Manual Review status, the safe reason already used by the Sync
+list, the saved order snapshot, and every E3 event in newest-first order. Edit,
+Edit & Correct, Cancel, Print, and retry remain unavailable under their existing
+eligibility guards. Navigation and read-only display do not change FIFO,
+reconciliation, request identity, SQLite rows, or event history. The web
+`frontend/src/components/transactions/details/SaleOrderDetailView.jsx` remains
+a detail-layout reference; Manual Review of a local offline order is Native-only.
+
 ## E4-F3: Failed correction series and charges
 
 The correction loader reads the structured error code from the active Failed

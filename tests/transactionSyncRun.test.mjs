@@ -182,6 +182,12 @@ test("Transaction Sync gives customer-friendly access and system guidance", () =
   const source = readFileSync(new URL("../src/app/transaction-sync.tsx", import.meta.url), "utf8");
   assert.match(source, /Confirm your login and company access before trying again/);
   assert.match(source, /Your saved orders are preserved; try again later/);
+  assert.match(source, /Session expired\. Please sign in again\./);
+  assert.match(source, /currentAuth\.isAuthenticated/);
+  assert.match(source, /Online company access is no longer available/);
+  assert.match(source, /router\.replace\("\/\(auth\)\/login"\)/);
+  assert.match(source, /Your saved offline orders remain on this device/);
+  assert.doesNotMatch(source, /Sign in to view local transactions/);
 });
 
 test("release builds do not start offline Sale Order uploads", async () => {
