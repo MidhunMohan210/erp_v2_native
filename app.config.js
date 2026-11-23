@@ -2,9 +2,9 @@ export default {
   expo: {
     name: "erp_v2_app",
     slug: "erpv2app",
-    version: "1.0.0",
+    version: "3.0.0",
     orientation: "portrait",
-    icon: "./assets/images/icon.png",
+    icon: "./assets/icons/icon-prod.png",
     scheme: "erpv2app",
     userInterfaceStyle: "automatic",
     ios: {
@@ -13,10 +13,9 @@ export default {
     android: {
       package: "com.midhun_mohan.erpv2app",
       adaptiveIcon: {
-        backgroundColor: "#E6F4FE",
-        foregroundImage: "./assets/images/android-icon-foreground.png",
-        backgroundImage: "./assets/images/android-icon-background.png",
-        monochromeImage: "./assets/images/android-icon-monochrome.png",
+        backgroundColor: "#FFFFFF",
+        foregroundImage: "./assets/icons/icon-prod-adaptive.png",
+        monochromeImage: "./assets/icons/icon-prod-monochrome.png",
       },
       predictiveBackGestureEnabled: false,
       softwareKeyboardLayoutMode: "resize",
