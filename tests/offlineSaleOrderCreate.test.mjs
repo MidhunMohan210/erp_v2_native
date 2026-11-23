@@ -102,7 +102,7 @@ test("freezes backend payload and display prices, taxes, discounts and totals", 
   assert.equal(env.queries.some(({ sql }) => /stock|quantity/i.test(sql)), false);
 });
 
-test("offline save recalculates charge cess into both payload and display snapshot", () => {
+test("offline save excludes charge cess from payload and display snapshot", () => {
   const env = setup();
   const input = draft();
   input.additionalCharges[0] = { ...input.additionalCharges[0], igst: 5,
@@ -111,10 +111,10 @@ test("offline save recalculates charge cess into both payload and display snapsh
   const payload = JSON.parse(attempt.payloadJson);
   const snapshot = JSON.parse(attempt.displaySnapshotJson);
   assert.equal(payload.additionalCharges[0].igstAmount, 0.5);
-  assert.equal(payload.additionalCharges[0].cessAmount, 0.1);
-  assert.equal(payload.additionalCharges[0].addlCessAmount, 0.2);
-  assert.equal(payload.additionalCharges[0].stateCessAmount, 0.3);
-  assert.equal(payload.finalAmount, 496.1);
+  assert.equal(payload.additionalCharges[0].cessAmount, 0);
+  assert.equal(payload.additionalCharges[0].addlCessAmount, 0);
+  assert.equal(payload.additionalCharges[0].stateCessAmount, 0);
+  assert.equal(payload.finalAmount, 495.5);
   assert.equal(snapshot.additionalChargeTotals.finalAmount, payload.finalAmount);
   assert.equal(attempt.amount, payload.finalAmount);
 });

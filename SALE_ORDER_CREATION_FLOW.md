@@ -533,8 +533,11 @@ line list or saved charges change.
    rates; amount and add/subtract action remain local until Save charges.
 4. IGST is calculated for `igst`; CGST and SGST are calculated for
    `cgst_sgst`.
-5. The current web rule stores cess rates but does not add cess amounts to an
-   additional-charge row.
+5. Online and offline Sale Orders include only IGST or CGST/SGST in an
+   additional charge's final impact. Cess, additional cess and state cess
+   rates may remain in the charge snapshot, but their calculated amounts are
+   zero and do not affect the voucher total. The backend uses current master
+   GST rates for online orders and the saved GST snapshot for offline orders.
 6. Subtract rows contribute a negative final impact, including their applicable
    GST.
 7. Charge value and tax components are rounded separately to two decimals;

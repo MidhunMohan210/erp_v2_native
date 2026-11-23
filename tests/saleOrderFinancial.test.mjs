@@ -145,16 +145,16 @@ for (const scenario of cases) {
 }
 
 for (const scenario of [
-  { name: "IGST add and subtract with fractional charge cess", taxType: "igst",
+  { name: "IGST add and subtract with unused cess rates", taxType: "igst",
     charges: [charge({ value: "0.335", cess: 1.5, addlCess: 2.5, stateCess: 4 }),
       charge({ value: "1.005", action: "subtract", cess: 1.5, addlCess: 2.5, stateCess: 4 })] },
-  { name: "CGST and SGST with independently rounded cess components", taxType: "cgst_sgst",
+  { name: "CGST and SGST with unused cess rates", taxType: "cgst_sgst",
     charges: [charge({ value: "0.335", cess: 1.5, addlCess: 2.5, stateCess: 4 }),
       charge({ value: "1.005", action: "subtract", cess: 1.5, addlCess: 2.5, stateCess: 4 })] },
 ]) {
-  test(`Offline Sale Order calculation: ${scenario.name}`, async () => {
+  test(`Online and offline Sale Order calculation: ${scenario.name}`, async () => {
     const items = calculateSaleOrderItemsPreview([item({ billedQty: 2, rate: 100 })], scenario.taxType);
-    const charges = calculateSaleOrderChargesPreview(scenario.charges, scenario.taxType, items.totals.itemTotal, true);
+    const charges = calculateSaleOrderChargesPreview(scenario.charges, scenario.taxType, items.totals.itemTotal);
     const payload = buildCreateSaleOrderPayload({
       companyId: "company-1", requestId: "request-1", transactionDate: "2026-11-17",
       selectedSeries: { _id: "series-1", seriesName: "SO" },
@@ -169,7 +169,7 @@ for (const scenario of [
     });
     const { calculateSaleOrderDocument } = await import(backendUrl.href);
     const backend = calculateSaleOrderDocument(payload.items, payload.additionalCharges,
-      null, payload.tax_type, { useFrozenChargeCess: true });
+      null, payload.tax_type);
     for (let index = 0; index < backend.charges.length; index += 1) {
       const native = charges.charges[index];
       const saved = payload.additionalCharges[index];
@@ -196,11 +196,13 @@ for (const scenario of [
     }
     assert.equal(charges.totals.finalAmount, backend.totals.grandTotal);
     assert.equal(charges.charges[1].finalValue < 0, true);
-    assert.equal(charges.charges[1].cessAmount < 0, true);
+    assert.equal(charges.charges[1].cessAmount, 0);
+    assert.equal(charges.charges[1].addlCessAmount, 0);
+    assert.equal(charges.charges[1].stateCessAmount, 0);
   });
 }
 
-test("Sale Order draft uses offline charge cess only in offline calculation mode", () => {
+test("Sale Order draft excludes charge cess from its total", () => {
   const source = readFileSync(new URL("../src/store/voucherDraftSlice.ts", import.meta.url), "utf8");
   const code = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -224,15 +226,13 @@ test("Sale Order draft uses offline charge cess only in offline calculation mode
     value: "10", cess: 1, addlCess: 2, stateCess: 3,
   })]));
   assert.equal(state.additionalCharges[0].cessAmount, 0);
-  const onlineTotal = state.additionalChargeTotals.finalAmount;
-  state = slice.default(state, slice.setVoucherOfflineCalculation(true));
-  assert.equal(state.additionalCharges[0].cessAmount, 0.1);
-  assert.equal(state.additionalCharges[0].addlCessAmount, 0.2);
-  assert.equal(state.additionalCharges[0].stateCessAmount, 0.3);
-  assert.equal(state.additionalChargeTotals.finalAmount, onlineTotal + 0.6);
-  state = slice.default(state, slice.setVoucherOfflineCalculation(false));
-  assert.equal(state.additionalCharges[0].cessAmount, 0);
-  assert.equal(state.additionalChargeTotals.finalAmount, onlineTotal);
+  assert.equal(state.additionalCharges[0].addlCessAmount, 0);
+  assert.equal(state.additionalCharges[0].stateCessAmount, 0);
+  assert.equal(state.additionalChargeTotals.totalAdditionalChargeCessAmount, 0);
+  assert.equal(state.additionalChargeTotals.totalAdditionalChargeAddlCessAmount, 0);
+  assert.equal(state.additionalChargeTotals.totalAdditionalChargeStateCessAmount, 0);
+  assert.equal(state.additionalChargeTotals.finalAmount,
+    state.itemTotals.itemTotal + state.additionalCharges[0].finalValue);
 });
 
 test("removing unavailable charges recalculates the corrected Sale Order amount", () => {

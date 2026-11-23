@@ -38,7 +38,6 @@ export type VoucherDraftState = {
   selectedSeries: VoucherSeriesItem | null;
   selectedParty: Party | null;
   taxType: SaleTaxType;
-  useFrozenChargeCess: boolean;
   despatchDetails: SaleOrderDespatchDetails;
   narration: string;
   selectedPriceLevel: PriceLevel | null;
@@ -119,7 +118,6 @@ function recalculateDraftItems(state: VoucherDraftState) {
     state.additionalCharges,
     state.taxType,
     calculation.totals.itemTotal,
-    state.useFrozenChargeCess,
   );
   state.additionalCharges = chargeCalculation.charges;
   state.additionalChargeTotals = chargeCalculation.totals;
@@ -194,7 +192,6 @@ const initialState: VoucherDraftState = {
   selectedSeries: null,
   selectedParty: null,
   taxType: "igst",
-  useFrozenChargeCess: false,
   despatchDetails: emptyDespatchDetails,
   narration: "",
   selectedPriceLevel: null,
@@ -234,7 +231,6 @@ const voucherDraftSlice = createSlice({
       state.selectedSeries = null;
       state.selectedParty = null;
       state.taxType = "igst";
-      state.useFrozenChargeCess = false;
       state.despatchDetails = { ...emptyDespatchDetails };
       state.narration = "";
       state.selectedPriceLevel = null;
@@ -278,7 +274,6 @@ const voucherDraftSlice = createSlice({
         state: saleOrder.party_snapshot.state || "",
       };
       state.taxType = taxType;
-      state.useFrozenChargeCess = Boolean(action.payload.isOffline);
       state.despatchDetails = {
         challanNo: saleOrder.despatch_details.challan_no || "",
         containerNo: saleOrder.despatch_details.container_no || "",
@@ -369,11 +364,6 @@ const voucherDraftSlice = createSlice({
     setVoucherDate: (state, action: PayloadAction<string>) => {
       if (!draftCanBeEdited(state)) return;
       state.transactionDate = action.payload;
-    },
-    setVoucherOfflineCalculation: (state, action: PayloadAction<boolean>) => {
-      if (!draftCanBeEdited(state) || state.useFrozenChargeCess === action.payload) return;
-      state.useFrozenChargeCess = action.payload;
-      recalculateDraftItems(state);
     },
     setVoucherSeries: (
       state,
@@ -519,7 +509,6 @@ export const {
   setVoucherDespatchDetails,
   setVoucherNarration,
   setVoucherItems,
-  setVoucherOfflineCalculation,
   setVoucherParty,
   setVoucherPriceLevel,
   setVoucherSeries,

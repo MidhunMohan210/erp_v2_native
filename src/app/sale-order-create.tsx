@@ -67,7 +67,6 @@ import {
   setVoucherDespatchDetails,
   setVoucherNarration,
   setVoucherItems,
-  setVoucherOfflineCalculation,
   setVoucherParty,
   setVoucherPriceLevel,
   setVoucherSeries,
@@ -202,13 +201,6 @@ export default function SaleOrderCreateScreen() {
       dispatch(resetVoucherDraft());
     };
   }, [cmp_id, dispatch]);
-
-  useEffect(() => {
-    if (masterMode === "unavailable" || voucherDraft.companyId !== cmp_id ||
-        voucherDraft.voucherType !== "saleOrder" || isDraftLocked) return;
-    dispatch(setVoucherOfflineCalculation(isOffline));
-  }, [cmp_id, dispatch, isDraftLocked, isOffline, masterMode,
-    voucherDraft.companyId, voucherDraft.voucherType]);
 
   // This useEffect makes sure the selected voucher series is always valid.
   useEffect(() => {

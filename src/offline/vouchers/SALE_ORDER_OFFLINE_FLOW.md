@@ -90,7 +90,7 @@ The web screen sends its frozen payload immediately and keeps uncertain online s
 
 ## Batch 2.1: Offline charge calculation parity
 
-The Offline Sale Order draft uses the existing charge calculator with frozen charge cess enabled. It rounds IGST or CGST/SGST, cess, additional cess, and state cess independently to two decimal places, applies the add/subtract sign after rounding, and includes those amounts in each charge's final value and the voucher total. Online drafts retain the prior zero charge-cess calculation. The same calculated draft values feed the preview, display snapshot, and frozen Create payload. That payload marks `creation_source: offline` and records `offline_created_at` once; an unattempted Offline Edit retains the original creation time. The backend reference is `backend/services/calculation.service.js` and the offline Create path in `backend/services/saleOrder.service.js`. Synchronization remains outside this phase.
+Online and Offline Sale Order drafts use the same GST-only additional-charge calculation. IGST or CGST/SGST is rounded by component to two decimal places, then the add/subtract sign is applied. Cess, additional cess and state cess amounts are zero and do not affect the charge or voucher total, although their rates may remain in the frozen snapshot. The same calculated offline draft values feed the preview, display snapshot, and frozen Create payload. That payload marks `creation_source: offline` and records `offline_created_at` once; an unattempted Offline Edit retains the original creation time. The backend reference is `backend/services/calculation.service.js` and the offline Create path in `backend/services/saleOrder.service.js`. Synchronization remains outside this phase.
 
 ## Batch 3B: Manual-review recovery
 

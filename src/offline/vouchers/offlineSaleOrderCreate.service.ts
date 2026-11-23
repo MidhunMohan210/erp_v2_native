@@ -37,9 +37,9 @@ export function prepareOfflineSaleOrderAttempt(
   if (!series || !party || !requestId) {
     throw new Error("Complete the Sale Order before saving it offline.");
   }
-  // Recalculate at the save boundary so the frozen payload uses the offline preview rules.
+  // Recalculate at the save boundary so the frozen payload uses GST-only charge totals.
   const chargeCalculation = calculateSaleOrderChargesPreview(
-    draft.additionalCharges, draft.taxType, draft.itemTotals.itemTotal, true,
+    draft.additionalCharges, draft.taxType, draft.itemTotals.itemTotal,
   );
   const payload = buildCreateSaleOrderPayload({
     companyId,
