@@ -1,9 +1,4 @@
-/*
- * Read the backend API URL from the project's .env file.
- *
- * Example:
- * EXPO_PUBLIC_API_URL=https://erpv2.camet.in
- */
+// app.config.js selects the API before Expo embeds this value in the JS bundle.
 const baseUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
 
 /*
@@ -16,7 +11,7 @@ const baseUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
  */
 if (!baseUrl) {
   throw new Error(
-    "EXPO_PUBLIC_API_URL is missing. Add it to the .env file.",
+    "EXPO_PUBLIC_API_URL is missing. Check the selected .env file.",
   );
 }
 

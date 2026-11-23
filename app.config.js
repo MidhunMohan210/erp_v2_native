@@ -1,3 +1,19 @@
+import getApiUrl from "./scripts/getApiUrl.cjs";
+
+// Gradle passes --dev false for release bundling even if NODE_ENV was inherited.
+const embedMode = process.argv.includes("export:embed")
+  ? process.argv[process.argv.indexOf("--dev") + 1]
+  : null;
+const isDevelopmentServer = process.argv.includes("start") &&
+  !process.argv.includes("--no-dev");
+const mode = embedMode === "false" ||
+  (embedMode !== "true" && !isDevelopmentServer && process.env.NODE_ENV === "production")
+  ? "production"
+  : "development";
+// Expo loads .env.local and shell variables first; the selected file must win.
+const apiUrl = getApiUrl(mode);
+process.env.EXPO_PUBLIC_API_URL = apiUrl;
+
 export default {
   expo: {
     name: "erp_v2_app",
@@ -58,7 +74,7 @@ export default {
       eas: {
         projectId: "d7dd6b31-dc82-4f6d-8fbd-c21919adb16f",
       },
-      apiUrl: process.env.EXPO_PUBLIC_API_URL, // ← added here
+      apiUrl,
     },
     owner: "midhun_mohan",
   },
