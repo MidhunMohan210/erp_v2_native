@@ -105,7 +105,7 @@ export default function TransactionSyncScreen() {
   const uncertainCount = summary.data?.uncertain ?? 0;
   const attentionCount = summary.data?.needsAttention ?? 0;
   const hasEligibleWork = pendingCount + uncertainCount > 0;
-  const canSync = __DEV__ && hasEligibleWork && onlineContext &&
+  const canSync = hasEligibleWork && onlineContext &&
     access.isSuccess && !access.isFetching && !isRunning;
   const processedCount = sync.syncedCount + unsuccessfulCount;
   const progressPercent = sync.totalCount > 0
@@ -250,8 +250,6 @@ export default function TransactionSyncScreen() {
               <Text className="mt-2 text-center text-[12px] text-slate-500">
                 Review the orders needing attention before they can sync.
               </Text>
-            ) : hasEligibleWork && !__DEV__ ? (
-              <Text className="mt-2 text-center text-[12px] text-slate-500">Sync is not available in this build.</Text>
             ) : hasEligibleWork && !onlineContext ? (
               <Text className="mt-2 text-center text-[12px] text-slate-500">Switch to Online mode to sync transactions.</Text>
             ) : hasEligibleWork && access.isError ? (

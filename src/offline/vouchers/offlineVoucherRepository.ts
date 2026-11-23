@@ -367,6 +367,9 @@ function shortReason(message: string): string {
 
 function syncReason(status: SaleOrderSyncRow["status"], errorDetails: string | null): string | null {
   if (status === "manual_review") {
+    if (storedSaleOrderErrorMetadata(errorDetails).code === "SALE_ORDER_OFFLINE_TAX_CHANGED") {
+      return "Saved tax differs from current records. Ask an administrator to review this order.";
+    }
     try {
       const details: unknown = JSON.parse(errorDetails || "");
       if (details && typeof details === "object" && "response" in details) {

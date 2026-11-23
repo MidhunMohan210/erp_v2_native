@@ -2435,6 +2435,16 @@ test("sync rows expose a safe stored rejection message and retain the legacy fal
   assert.equal(legacyRow?.reason, "Server rejected this order. Review its details.");
 });
 
+test("changed production tax has a specific Manual Review reason", () => {
+  const env = createEnvironment();
+  const details = JSON.stringify({
+    kind: "server_rejection",
+    classification: { code: "SALE_ORDER_OFFLINE_TAX_CHANGED", category: "manual_review" },
+  });
+  assert.equal(env.repository.getSaleOrderManualReviewReason(details),
+    "Saved tax differs from current records. Ask an administrator to review this order.");
+});
+
 test("fresh correction customer validation blocks deleted and inactive customers", async () => {
   let partyResponse = { _id: "party-1", cmp_id: "company-A" };
   let partyError = null;

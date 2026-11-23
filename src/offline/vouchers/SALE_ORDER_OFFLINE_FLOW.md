@@ -4,6 +4,36 @@
 
 Batch 1 added storage. Batch 2 connected Native Offline Save. Batch 3 reads saved Sale Orders in the existing Daybook, voucher list, and detail screens while retaining their Online API paths.
 
+## Production manual sync phase
+
+Transaction Sync now enables manual **Sync All** in release builds when there
+is a Pending or Uncertain Sale Order, the app is Online, the selected company
+has confirmed access, and no run is active. The coordinator and per-order
+recovery rules are the same in development and release. The frozen Create
+payload, request ID, local SQLite draft and outbox state, Redux progress state,
+and backend-issued final voucher number are unchanged. No complete server list
+is copied into the draft, and there is no automatic upload trigger.
+
+For a new offline Create in production, the backend validates the selected
+company and customer, product and charge ownership, current product GST and
+cess rates, all current charge tax rates, and the tax type derived from the
+current company and customer states. It accepts the frozen tax snapshot only
+when those values still match the server's masters. A mismatch returns
+`SALE_ORDER_OFFLINE_TAX_CHANGED` as a definite rejection and places the saved
+order in Manual Review, with a tax-specific reason on the Sync list and Detail.
+It stays on the device and is skipped by later Sync All runs. This protects
+orders whose master tax data changed while the device was offline; resolving
+them requires administrator review. Existing replay, verification, FIFO,
+company scoping, and uncertain-outcome behavior continue to apply.
+
+The web Create flow sends its request immediately; Native Offline Save still
+queues it in encrypted SQLite. Web references: `frontend/src/pages/sales/SaleOrderCreatePage.jsx`,
+`frontend/src/api/services/saleOrder.service.js`, and
+`frontend/src/hooks/mutations/useCreateSaleOrder.js`. Backend references:
+`backend/services/saleOrder.service.js`, `backend/services/saleFoundation.service.js`,
+`backend/utils/saleOrderCreateError.js`, and
+`backend/routes/saleOrder/saleOrderRoute.js`.
+
 ## Screen flow and web references
 
 The current mobile sale order screen is `src/app/sale-order-create.tsx`. The web reference flow starts in `frontend/src/pages/sales/SaleOrderCreatePage.jsx`, uses `frontend/src/components/TransactionHeader.jsx` and the create sections in `frontend/src/components/sales/create/`, builds the request in `frontend/src/api/services/saleOrder.service.js`, and submits through `frontend/src/hooks/mutations/useCreateSaleOrder.js`. Web draft state and server reads are in `frontend/src/store/slices/transactionSlice.js`, `frontend/src/hooks/queries/saleOrderQueries.js`, and `frontend/src/hooks/queries/voucherSeriesQueries.js`. The existing web flow is documented in `frontend/src/pages/sales/SALE_ORDER_FRONTEND_FLOW.md`. Backend creation and idempotency are in `backend/services/saleOrder.service.js`.

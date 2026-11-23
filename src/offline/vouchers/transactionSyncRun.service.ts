@@ -20,8 +20,6 @@ export async function runTransactionSyncAll(
   userId: string,
   companyId: string,
 ): Promise<SaleOrderSyncResult> {
-  // The backend accepts frozen offline tax only in development/testing.
-  if (!__DEV__) return { status: "stopped", syncedCount: 0, reason: "production_disabled" };
   if (store.getState().transactionSync.isRunning) return { status: "busy", syncedCount: 0 };
   let totalCount: number;
   try {

@@ -190,7 +190,7 @@ test("Transaction Sync gives customer-friendly access and system guidance", () =
   assert.doesNotMatch(source, /Sign in to view local transactions/);
 });
 
-test("release builds do not start offline Sale Order uploads", async () => {
+test("release builds can start offline Sale Order uploads", async () => {
   const slice = loadTypeScript("../src/store/transactionSyncSlice.ts", {
     "@reduxjs/toolkit": require("@reduxjs/toolkit"),
   });
@@ -203,13 +203,14 @@ test("release builds do not start offline Sale Order uploads", async () => {
     },
     "@/offline/vouchers/offlineVoucherRepository": {
       assertOnlineSaleOrderSyncAccess: async () => {},
+      listSaleOrderSyncRows: async () => [{ status: "pending" }],
     },
     "@/store": { store },
     "@/store/transactionSyncSlice": slice,
   }, false);
-  assert.equal((await coordinator.runTransactionSyncAll("user-A", "company-A")).reason,
-    "production_disabled");
-  assert.equal(uploads, 0);
+  assert.equal((await coordinator.runTransactionSyncAll("user-A", "company-A")).status,
+    "complete");
+  assert.equal(uploads, 1);
 });
 
 test("company and mode actions leave context unchanged during Sync All", async () => {
