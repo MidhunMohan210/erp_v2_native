@@ -291,6 +291,8 @@ function assertOnlineSyncContext(userId: string, companyId: string): void {
   }
 }
 
+
+///confirms that you are signed in, in Online mode, and authorized for the selected company.
 export async function assertOnlineSaleOrderSyncAccess(userId: string, companyId: string): Promise<void> {
   assertOnlineSyncContext(userId, companyId);
   const { user, token } = store.getState().auth;
@@ -417,7 +419,9 @@ export function getSaleOrderManualReviewReason(errorDetails: string | null): str
   return syncReason("manual_review", errorDetails) ?? "Review this order before syncing again.";
 }
 
-/** Read every local Sale Order for this user and company, including cancelled history. */
+/** eads local Sales Orders from SQLite. 
+ * The function counts orders marked pending or uncertain so the screen can show progress. 
+ * It does not upload them at this step. */
 export async function listSaleOrderSyncRows(
   userId: string,
   companyId: string,
@@ -460,7 +464,8 @@ export async function listSaleOrderSyncRows(
   });
 }
 
-/** Return the oldest unsynced active Create, including a blocked attempt. */
+/** getNextSaleOrderSyncJob reads the oldest eligible Sales Order job from SQLite. 
+ * If there is no job, the function returns complete. */
 export async function getNextSaleOrderSyncJob(userId: string, companyId: string): Promise<SaleOrderSyncJob | null> {
   return withOfflineDatabase(userId, async (database) => {
     await assertOnlineSaleOrderSyncAccess(userId, companyId);
@@ -692,7 +697,10 @@ export async function activateCorrectedSaleOrderRevision(
   });
 }
 
-/** Commit both uploading flags and the attempt count before any network call. */
+/** It checks that the saved payload, request ID, and statuses still match the job the sync loop selected. Then, in one SQLite transaction, it:
+1. Changes the Sales Order status to syncing.
+2. Changes its outbox job status to syncing.
+3. Increases the outbox attempt_count by one. */
 export async function beginSaleOrderSyncAttempt(job: SaleOrderSyncJob, verifiedRetry = false): Promise<string> {
   return withOfflineDatabase(job.userId, async (database) => {
     await assertOnlineSaleOrderSyncAccess(job.userId, job.companyId);
