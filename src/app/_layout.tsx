@@ -1,9 +1,11 @@
 /* eslint-disable import/first */
+import "../config/sentry";
 if (__DEV__) {
   require("../../src/config/ReactotronConfig");
 }
 
 import "../../global.css";
+import * as Sentry from "@sentry/react-native";
 import { Stack, usePathname } from "expo-router";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useReactQueryDevTools } from "@dev-plugins/react-query";
@@ -23,8 +25,7 @@ import { Toaster } from "sonner-native";
 import { StatusBar } from "expo-status-bar";
   import { Text } from "react-native";
 
-
-export default function RootLayout() {
+function RootLayout() {
   useReactQueryDevTools(queryClient);
   const pathname = usePathname();
   const isHome = pathname === "/home";
@@ -61,3 +62,5 @@ export default function RootLayout() {
     </GestureHandlerRootView>
   );
 }
+
+export default Sentry.wrap(RootLayout);

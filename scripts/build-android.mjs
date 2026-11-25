@@ -6,17 +6,18 @@ import { fileURLToPath } from "node:url";
 import getApiUrl from "./getApiUrl.cjs";
 
 const buildType = process.argv[2];
-if (buildType !== "debug" && buildType !== "release") {
-  throw new Error("Expected debug or release build type.");
+if (buildType !== "debug" && buildType !== "release" && buildType !== "sentry-test") {
+  throw new Error("Expected debug, release, or sentry-test build type.");
 }
 
-const mode = buildType === "release" ? "production" : "development";
+const isInternalSentryTest = buildType === "sentry-test";
+const mode = buildType === "debug" ? "development" : "production";
 const apiUrl = getApiUrl(mode);
 const androidRoot = fileURLToPath(new URL("../android/", import.meta.url));
-const gradleTask = buildType === "release" ? ":app:assembleRelease" : ":app:assembleDebug";
+const gradleTask = buildType === "debug" ? ":app:assembleDebug" : ":app:assembleRelease";
 
 // Gradle does not track .env.production as a JS input, so refresh only its generated bundle.
-if (buildType === "release") {
+if (buildType !== "debug") {
   rmSync(path.join(androidRoot, "app/build/generated/assets/react/release/index.android.bundle"), {
     force: true,
   });
@@ -29,6 +30,12 @@ const result = spawnSync(path.join(androidRoot, "gradlew"), [gradleTask], {
     ...process.env,
     NODE_ENV: mode,
     EXPO_PUBLIC_API_URL: apiUrl,
+    EXPO_PUBLIC_INTERNAL_SENTRY_TESTING: isInternalSentryTest ? "true" : "false",
+    // Internal test builds must never upload build artifacts to Sentry.
+    SENTRY_DISABLE_AUTO_UPLOAD: isInternalSentryTest
+      ? "true"
+      : process.env.SENTRY_DISABLE_AUTO_UPLOAD,
+    SENTRY_AUTH_TOKEN: isInternalSentryTest ? "" : process.env.SENTRY_AUTH_TOKEN,
   },
   stdio: "inherit",
 });

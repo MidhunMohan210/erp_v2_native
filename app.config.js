@@ -64,6 +64,14 @@ export default {
       "expo-secure-store",
       ["expo-sqlite", { useSQLCipher: true }],
       "expo-sharing",
+      [
+        "@sentry/react-native/expo",
+        {
+          url: "https://sentry.io/",
+          organization: "midhun-dev",
+          project: "erp-v2-native",
+        },
+      ],
     ],
     experiments: {
       typedRoutes: true,

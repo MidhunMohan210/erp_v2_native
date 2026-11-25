@@ -5,6 +5,7 @@ import { Boxes, DatabaseBackup, Keyboard, Printer, PlugZap, RefreshCw, TestTube2
 import { SettingsNavRow } from "@/components/vouchers/VoucherUi";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { useAppSelector } from "@/store/hooks";
+import { isInternalSentryTestingEnabled } from "@/config/internalSentryTesting";
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
@@ -80,6 +81,15 @@ export default function SettingsScreen() {
             iconColor="#134074"
             onPress={() => router.push("/transaction-sync")}
           />
+          {isInternalSentryTestingEnabled ? (
+            <SettingsNavRow
+              title="Sentry Testing"
+              description="Synthetic error and crash checks"
+              icon={TestTube2}
+              iconColor="#134074"
+              onPress={() => router.push("/settings-sentry-testing")}
+            />
+          ) : null}
           {__DEV__ ? (
             <>
               <SettingsNavRow title="Sale Transaction Audit" icon={TestTube2} iconColor="#134074" onPress={() => router.push("/sale-transaction-audit")} />
