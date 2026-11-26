@@ -12,6 +12,7 @@
     "android": "expo run:android",
     "build:android:debug": "node scripts/build-android.mjs debug",
     "build:android:release": "node scripts/build-android.mjs release",
+    "build:android:staging": "node scripts/build-android.mjs staging",
     "build:android:sentry-test": "node scripts/build-android.mjs sentry-test",
     "ios": "expo run:ios",
     "web": "expo start --web",

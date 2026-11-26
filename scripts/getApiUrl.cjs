@@ -9,8 +9,8 @@ function getApiUrl(mode) {
   const url = entry?.slice("EXPO_PUBLIC_API_URL=".length).trim();
 
   if (!url) throw new Error(`${file} must set EXPO_PUBLIC_API_URL.`);
-  if (mode === "production" && !url.startsWith("https://")) {
-    throw new Error("The production API URL must use HTTPS.");
+  if (mode !== "development" && !url.startsWith("https://")) {
+    throw new Error("Release API URLs must use HTTPS.");
   }
   return url;
 }

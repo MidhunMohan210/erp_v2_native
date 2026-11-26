@@ -11,7 +11,10 @@ const mode = embedMode === "false" ||
   ? "production"
   : "development";
 // Expo loads .env.local and shell variables first; the selected file must win.
-const apiUrl = getApiUrl(mode);
+const appEnv = mode === "production" && process.env.APP_ENV === "staging"
+  ? "staging"
+  : mode;
+const apiUrl = getApiUrl(appEnv);
 process.env.EXPO_PUBLIC_API_URL = apiUrl;
 
 export default {
@@ -46,6 +49,8 @@ export default {
       favicon: "./assets/images/favicon.png",
     },
     plugins: [
+      "./plugins/withStagingAndroidBuildType.cjs",
+      "./plugins/withAndroidVariantIcons.cjs",
       "expo-router",
       "expo-font",
       "expo-image",
