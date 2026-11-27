@@ -169,6 +169,7 @@ export const productService = {
         brand,
         category,
         subcategory,
+        view: "summary",
         // Only Sale selection asks the backend to exclude products without
         // stock rows. Product Master keeps its unfiltered request.
         ...(forSale ? { for_sale: true } : {}),

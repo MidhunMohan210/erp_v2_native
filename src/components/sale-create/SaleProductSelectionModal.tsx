@@ -921,9 +921,7 @@ export function SaleProductSelectionModal({
                         </View>
                         <View className="ml-3 flex-1">
                           <Text className="text-[14px] font-bold text-slate-900">
-                            {item.product_name ||
-                              item.name ||
-                              "Untitled product"}
+                            {item.product_name || "Untitled product"}
                           </Text>
                           <Text className="mt-1 text-[11px] text-slate-500">
                             {hasStockRows
@@ -959,9 +957,7 @@ export function SaleProductSelectionModal({
                         </View>
                         <View className="ml-3 flex-1 pr-3">
                           <Text className="text-[14px] font-bold text-slate-900">
-                            {item.product_name ||
-                              item.name ||
-                              "Untitled product"}
+                            {item.product_name || "Untitled product"}
                           </Text>
                           <Text className="mt-1 text-[11px] text-slate-500">
                             Single stock allocation

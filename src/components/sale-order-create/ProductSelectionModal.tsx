@@ -655,9 +655,7 @@ export function ProductSelectionModal({
                             numberOfLines={1}
                             className="text-[14px] font-bold text-slate-900"
                           >
-                            {item.product_name ||
-                              item.name ||
-                              "Untitled Product"}
+                            {item.product_name || "Untitled Product"}
                           </Text>
                           <Text
                             numberOfLines={1}

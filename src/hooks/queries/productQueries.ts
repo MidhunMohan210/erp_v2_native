@@ -48,7 +48,7 @@ export const productQueryKeys = {
   ) => [
     ...QUERY_KEYS.products,
     "infinite-list",
-    { cmp_id, limit, search, brand, category, subcategory, forSale },
+    { cmp_id, limit, search, brand, category, subcategory, forSale, view: "summary" },
   ],
 };
 

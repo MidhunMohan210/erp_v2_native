@@ -78,3 +78,22 @@ screen clears its frozen form and informs the user. Reconciliation never POSTs.
 `mode=edit` or an existing Sale ID uses the existing PUT-only
 `handleUpdateSale` path. It neither creates a pending Sale record nor uses the
 frozen Create payload.
+
+## Online product summary phase
+
+Sale Create and Edit use the shared picker. Its company-scoped, paged
+`GET /api/product?view=summary&for_sale=true` request keeps the existing search
+and brand/category filters. The list receives product identity, name, and at
+most two stock-row IDs. One row enables the single-allocation shortcut; two
+means the full allocation chooser is needed. Selection still fetches
+`GET /api/product/:id` before pricing or creating a line. The full detail
+supplies stock balances and identities, units, HSN, GST/cess and Price Levels.
+Without a selected Price Level, party and global last-sale-price APIs retain
+their existing fallback. Redux draft, calculations, payload, success and error
+behavior are unchanged.
+
+Web references for this phase: `erp_v2/backend/controllers/productController.js`,
+`erp_v2/backend/Model/ProductSchema.js`,
+`erp_v2/frontend/src/pages/sales/ProductSelectPage.jsx`, and
+`erp_v2/frontend/src/api/services/product.service.js`. Web list callers and
+released mobile clients omit `view=summary` and keep their full response.

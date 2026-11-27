@@ -198,7 +198,6 @@ export default function ProductList() {
           data={products}
           keyExtractor={(item, index) =>
             item._id ||
-            item.product_master_id ||
             item.product_code ||
             `${item.product_name || "product"}-${index}`
           }

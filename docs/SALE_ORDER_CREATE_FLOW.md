@@ -18,6 +18,25 @@ The backend is authoritative for final numbering and the unique
 `cmp_id + request_id` idempotency rule. It returns 201 for a new order, 200 for
 an identical replay, and 409 if a request ID is reused with different input.
 
+## Online product summary phase
+
+Sale Order Create and Edit use the shared product picker. The online list now
+requests `GET /api/product?view=summary` with company, paging, search and
+brand/category filters. It receives identity, name, brand/category labels and
+base unit for each row. Selecting a product still fetches full
+`GET /api/product/:id` detail for units, HSN, GST/cess and Price Level rates.
+The selected Price Level determines the initial rate; without one, the existing
+party then global last-sale-price fallback remains. Offline selection continues
+to read the full downloaded product from SQLite and does not use this response.
+Redux draft, validation, calculations, payload, success and error behavior are
+unchanged.
+
+Web references for this phase: `erp_v2/backend/controllers/productController.js`,
+`erp_v2/backend/Model/ProductSchema.js`,
+`erp_v2/frontend/src/pages/sales/ProductSelectPage.jsx`, and
+`erp_v2/frontend/src/api/services/product.service.js`. Web and released mobile
+list callers without the new view parameter keep the full response.
+
 ## Backend idempotency hardening, Batch 1
 
 `erp_v2/backend/services/saleOrder.service.js` hashes a normalized Create

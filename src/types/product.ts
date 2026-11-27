@@ -99,9 +99,22 @@ export type Product = {
 };
 
 export type ProductListResponse = {
-  items: Product[];
+  items: ProductSummary[];
   page: number;
   hasMore: boolean;
   total?: number;
   limit?: number;
+};
+
+// Online list rows carry display fields only. Sale receives up to two stock
+// row IDs so it can distinguish one allocation from multiple allocations.
+export type ProductSummary = {
+  _id: string;
+  product_name: string;
+  product_code?: string;
+  product_source?: Product["product_source"];
+  brand?: Product["brand"];
+  category?: Product["category"];
+  base_unit?: string;
+  GodownList?: { _id: string }[];
 };
