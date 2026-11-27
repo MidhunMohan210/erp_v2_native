@@ -1,5 +1,5 @@
 import { Action, configureStore, ThunkAction } from "@reduxjs/toolkit";
-import devToolsEnhancer from "redux-devtools-expo-dev-plugin";
+import { rozeniteDevToolsEnhancer } from "@rozenite/redux-devtools-plugin";
 
 import authReducer from "@/store/authSlice";
 import appModeReducer from "@/store/appModeSlice";
@@ -9,8 +9,8 @@ import receiptEditReducer from "@/store/receiptEditSlice";
 import saleDraftReducer from "@/store/saleDraftSlice";
 import voucherDraftReducer from "@/store/voucherDraftSlice";
 import transactionSyncReducer from "@/store/transactionSyncSlice";
+import { sanitizeReduxAction, sanitizeReduxState } from "@/store/devToolsSanitizers";
 
-// Handles: Redux state, action history, time-travel via browser DevTools
 export const store = configureStore({
   reducer: {
     auth: authReducer,
@@ -24,8 +24,11 @@ export const store = configureStore({
   },
   devTools: false,
   enhancers: (getDefaultEnhancers) =>
-    __DEV__
-      ? getDefaultEnhancers().concat(devToolsEnhancer())
+    __DEV__ && process.env.EXPO_PUBLIC_ROZENITE_ENABLED === "true"
+      ? getDefaultEnhancers().concat(rozeniteDevToolsEnhancer({
+          stateSanitizer: sanitizeReduxState,
+          actionSanitizer: sanitizeReduxAction,
+        }))
       : getDefaultEnhancers(),
 });
 

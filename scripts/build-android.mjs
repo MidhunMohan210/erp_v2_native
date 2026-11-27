@@ -8,18 +8,24 @@ import stagingPlugin from "../plugins/withStagingAndroidBuildType.cjs";
 import variantIconPlugin from "../plugins/withAndroidVariantIcons.cjs";
 
 const buildType = process.argv[2];
-if (buildType !== "debug" && buildType !== "release" && buildType !== "staging" && buildType !== "sentry-test") {
-  throw new Error("Expected debug, release, staging, or sentry-test build type.");
+if (buildType !== "debug" && buildType !== "release" && buildType !== "staging") {
+  throw new Error("Expected debug, release, or staging build type.");
 }
 
-const isInternalSentryTest = buildType === "sentry-test";
 const mode = buildType === "debug" ? "development" : "production";
 const appEnv = buildType === "staging" ? "staging" : mode;
 const apiUrl = getApiUrl(appEnv);
+const sentryToken = buildType === "debug" ? "" : readFileSync(
+  fileURLToPath(new URL("../.env.sentry-build-plugin", import.meta.url)),
+  "utf8",
+).match(/^SENTRY_AUTH_TOKEN=(.+)$/m)?.[1]?.trim();
+if (buildType !== "debug" && !sentryToken) {
+  throw new Error(".env.sentry-build-plugin must contain SENTRY_AUTH_TOKEN for release builds.");
+}
 const androidRoot = fileURLToPath(new URL("../android/", import.meta.url));
 const gradleTask = buildType === "debug"
   ? ":app:assembleDebug"
-  : buildType === "staging" ? ":app:assembleStaging" : ":app:assembleRelease";
+  : appEnv === "staging" ? ":app:assembleStaging" : ":app:assembleRelease";
 
 // android/ is Git-ignored; apply the same idempotent change used by Expo prebuild.
 const appBuildGradle = path.join(androidRoot, "app/build.gradle");
@@ -30,7 +36,7 @@ await variantIconPlugin.syncVariantIcons(fileURLToPath(new URL("../", import.met
 
 // Gradle does not track selected .env files as JS inputs, so refresh the generated bundle.
 if (buildType !== "debug") {
-  rmSync(path.join(androidRoot, `app/build/generated/assets/react/${buildType === "staging" ? "staging" : "release"}/index.android.bundle`), {
+  rmSync(path.join(androidRoot, `app/build/generated/assets/react/${appEnv}/index.android.bundle`), {
     force: true,
   });
 }
@@ -42,13 +48,10 @@ const result = spawnSync(path.join(androidRoot, "gradlew"), [gradleTask], {
     ...process.env,
     NODE_ENV: mode,
     APP_ENV: appEnv,
+    WITH_ROZENITE: buildType === "debug" ? process.env.WITH_ROZENITE ?? "false" : "false",
     EXPO_PUBLIC_API_URL: apiUrl,
-    EXPO_PUBLIC_INTERNAL_SENTRY_TESTING: isInternalSentryTest ? "true" : "false",
-    // Internal test builds must never upload build artifacts to Sentry.
-    SENTRY_DISABLE_AUTO_UPLOAD: isInternalSentryTest
-      ? "true"
-      : process.env.SENTRY_DISABLE_AUTO_UPLOAD,
-    SENTRY_AUTH_TOKEN: isInternalSentryTest ? "" : process.env.SENTRY_AUTH_TOKEN,
+    SENTRY_DISABLE_AUTO_UPLOAD: buildType === "debug" ? "true" : "false",
+    SENTRY_AUTH_TOKEN: sentryToken,
   },
   stdio: "inherit",
 });

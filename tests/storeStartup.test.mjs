@@ -12,6 +12,7 @@ const files = {
   "@/store": "../src/store/store.ts",
   "@/store/authSlice": "../src/store/authSlice.ts",
   "@/store/transactionSyncSlice": "../src/store/transactionSyncSlice.ts",
+  "@/store/devToolsSanitizers": "../src/store/devToolsSanitizers.ts",
   "@/services/appMode.service": "../src/services/appMode.service.ts",
   "@/offline/party/partyMasterImport.service": "../src/offline/party/partyMasterImport.service.ts",
   "@/offline/downloads/masterDownloadGuard.service": "../src/offline/downloads/masterDownloadGuard.service.ts",
@@ -24,7 +25,7 @@ test("release startup creates auth state before StoreHydration selects user", ()
   const action = () => ({ type: "test/action" });
   const mocks = {
     "@reduxjs/toolkit": toolkit,
-    "redux-devtools-expo-dev-plugin": {},
+    "@rozenite/redux-devtools-plugin": {},
     "expo-secure-store": {},
     "@/store/appModeSlice": { default: emptyReducer, resetAppMode: action, restoreAppMode: action },
     "@/store/companySlice": { default: emptyReducer, clearSelectedCompany: action, setSelectedCompany: action, finishCompanyHydration: action, rehydrateSelectedCompany: action },

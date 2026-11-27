@@ -16,6 +16,9 @@ const appEnv = mode === "production" && process.env.APP_ENV === "staging"
   : mode;
 const apiUrl = getApiUrl(appEnv);
 process.env.EXPO_PUBLIC_API_URL = apiUrl;
+process.env.EXPO_PUBLIC_APP_ENV = appEnv;
+process.env.EXPO_PUBLIC_ROZENITE_ENABLED = appEnv === "development" &&
+  process.env.WITH_ROZENITE === "true" ? "true" : "false";
 
 export default {
   expo: {

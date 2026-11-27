@@ -1,23 +1,17 @@
-/* eslint-disable import/first */
 import "../config/sentry";
-if (__DEV__) {
-  require("../../src/config/ReactotronConfig");
-}
-
 import "../../global.css";
-import * as Sentry from "@sentry/react-native";
 import { Stack, usePathname } from "expo-router";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useReactQueryDevTools } from "@dev-plugins/react-query";
+import { useNetworkActivityDevTools } from "@rozenite/network-activity-plugin";
+import { useTanStackQueryDevTools } from "@rozenite/tanstack-query-plugin";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { Provider as ReduxProvider } from "react-redux";
 import { PaperProvider } from "react-native-paper";
-import { DevToolsBubble } from "react-native-react-query-devtools";
-import * as Clipboard from "expo-clipboard";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StoreHydration } from "@/components/store/StoreHydration";
 import { PendingSubmissionReconciliationCoordinator } from "@/components/store/PendingSubmissionReconciliationCoordinator";
+import { RozeniteSqliteInspector } from "@/components/dev/RozeniteSqliteInspector";
 import { queryClient } from "@/lib/queryClient";
 import { store } from "@/store";
 import { paperTheme } from "@/theme/paperTheme";
@@ -26,7 +20,10 @@ import { StatusBar } from "expo-status-bar";
   import { Text } from "react-native";
 
 function RootLayout() {
-  useReactQueryDevTools(queryClient);
+  useTanStackQueryDevTools(queryClient);
+  useNetworkActivityDevTools({
+    inspectors: { http: true, websocket: false, sse: false },
+  });
   const pathname = usePathname();
   const isHome = pathname === "/home";
 
@@ -37,6 +34,9 @@ function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <ReduxProvider store={store}>
+          {__DEV__ && process.env.EXPO_PUBLIC_ROZENITE_ENABLED === "true" && (
+            <RozeniteSqliteInspector />
+          )}
           <StoreHydration />
           <QueryClientProvider client={queryClient}>
             <PendingSubmissionReconciliationCoordinator />
@@ -50,12 +50,6 @@ function RootLayout() {
                 positionerStyle={{ zIndex: 9999 }}
               />
             </PaperProvider>
-            {/* {__DEV__ && (
-              <DevToolsBubble
-                queryClient={queryClient}
-                onCopy={Clipboard.setStringAsync}
-              />
-            )} */}
           </QueryClientProvider>
         </ReduxProvider>
       </SafeAreaProvider>
@@ -63,4 +57,4 @@ function RootLayout() {
   );
 }
 
-export default Sentry.wrap(RootLayout);
+export default RootLayout;

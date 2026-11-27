@@ -1,22 +1,28 @@
 import * as Sentry from "@sentry/react-native";
-import { isInternalSentryTestingEnabled } from "./internalSentryTesting";
+import {
+  filterSentryBreadcrumb,
+  filterSentryErrorEvent,
+} from "./sentryFiltering";
 
-let environment = "production";
-if (__DEV__) environment = "development";
-if (isInternalSentryTestingEnabled) environment = "internal-test";
+const appEnvironment = process.env.EXPO_PUBLIC_APP_ENV ?? "development";
+const isSentryEnabled =
+  appEnvironment === "staging" || appEnvironment === "production";
 
 Sentry.init({
   dsn: process.env.EXPO_PUBLIC_SENTRY_DSN,
-  enabled: Boolean(process.env.EXPO_PUBLIC_SENTRY_DSN),
-  environment,
+  enabled: isSentryEnabled && Boolean(process.env.EXPO_PUBLIC_SENTRY_DSN),
+  environment: appEnvironment,
   sendDefaultPii: false,
-  enableLogs: true,
-  tracesSampleRate: __DEV__ ? 1.0 : 0.1,
-  replaysSessionSampleRate: __DEV__ ? 1.0 : 0.1,
-  replaysOnErrorSampleRate: 1.0,
+  enableLogs: false,
+  beforeBreadcrumb: filterSentryBreadcrumb,
+  beforeSend: filterSentryErrorEvent,
   integrations: [
-    Sentry.reactNativeTracingIntegration(),
-    Sentry.mobileReplayIntegration(),
+    Sentry.breadcrumbsIntegration({
+      console: false,
+      fetch: false,
+      xhr: false,
+      sentry: false,
+    }),
   ],
 });
 

@@ -653,7 +653,12 @@ function syncVoucher(requestId, localSuffix, outboxSuffix) {
   });
 }
 
-function loadSyncService(env, upload, verify = async () => { throw new Error("unexpected verify"); }) {
+function loadSyncService(
+  env,
+  upload,
+  verify = async () => { throw new Error("unexpected verify"); },
+  diagnostics = { addBreadcrumb: () => {}, reportError: () => {} },
+) {
   return loadTypeScript("../src/offline/vouchers/offlineSaleOrderSync.service.ts", {
     "@/services/authSessionGeneration": {
       beginSaleOrderSyncCleanup: () => () => {},
@@ -665,6 +670,7 @@ function loadSyncService(env, upload, verify = async () => { throw new Error("un
     "@/services/saleOrder.service": { saleOrderService: {
       createSaleOrderForSync: upload, verifySaleOrderForSync: verify,
     } },
+    "@/services/errorReporting": diagnostics,
   });
 }
 
@@ -769,6 +775,184 @@ test("sync uploads active Sale Orders FIFO, skips cancelled, and commits server 
   }
   assert.equal(db.prepare("SELECT voucher_status FROM offline_vouchers WHERE local_id = ?")
     .get(cancelled.localId).voucher_status, "cancelled");
+});
+
+test("Sales Order sync sends only approved diagnostic breadcrumbs", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(syncVoucher("diagnostics", "000000000021", "000000000022"));
+  env.state.appMode.mode = "online";
+  const breadcrumbs = [];
+  const reported = [];
+  const service = loadSyncService(
+    env,
+    async (payload) => confirmedResponse(payload),
+    undefined,
+    {
+      addBreadcrumb: (message, context) => breadcrumbs.push({ message, context }),
+      reportError: (error, context) => reported.push({ error, context }),
+    },
+  );
+
+  await service.syncPendingSaleOrders("user-A", "company-A");
+
+  assert.deepEqual(JSON.parse(JSON.stringify(breadcrumbs)), [
+    {
+      message: "Sale Order sync started",
+      context: { module: "offline_sale_order_sync", operation: "sync", sync_status: "started" },
+    },
+    {
+      message: "Sale Order sync upload started",
+      context: { module: "offline_sale_order_sync", operation: "upload", sync_status: "syncing" },
+    },
+    {
+      message: "Sale Order sync upload completed",
+      context: { module: "offline_sale_order_sync", operation: "upload", sync_status: "synced" },
+    },
+  ]);
+  assert.deepEqual(reported, []);
+});
+
+test("Sales Order sync does not report expected network, validation, or conflict outcomes", async () => {
+  const cases = [
+    {
+      name: "network",
+      upload: async () => { throw new Error("connection lost"); },
+      verify: undefined,
+    },
+    {
+      name: "validation",
+      upload: async () => {
+        throw structuredError(
+          422,
+          "SALE_ORDER_INVALID_VALUES",
+          "user_correctable",
+          "definite_rejection",
+        );
+      },
+      verify: undefined,
+    },
+    {
+      name: "conflict",
+      upload: async () => {
+        throw structuredError(
+          409,
+          "SALE_ORDER_REQUEST_ID_CONFLICT",
+          "manual_review",
+          "definite_rejection",
+        );
+      },
+      verify: async () => ({
+        status: 200,
+        body: {
+          success: true,
+          data: { transaction_type: "sale_order", outcome: "conflicting" },
+        },
+      }),
+    },
+  ];
+
+  for (const item of cases) {
+    const env = createEnvironment(); await env.migrate("user-A");
+    await env.repository.queueOfflineVoucherCreate(
+      syncVoucher(item.name, `00000000003${cases.indexOf(item)}`, `00000000004${cases.indexOf(item)}`),
+    );
+    env.state.appMode.mode = "online";
+    const reported = [];
+    const service = loadSyncService(env, item.upload, item.verify, {
+      addBreadcrumb: () => {},
+      reportError: (error, context) => reported.push({ error, context }),
+    });
+
+    await service.syncPendingSaleOrders("user-A", "company-A");
+    assert.deepEqual(reported, [], item.name);
+  }
+});
+
+test("Sales Order sync records verification and idempotent recovery stages", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  const voucher = syncVoucher("recovery", "000000000041", "000000000042");
+  await env.repository.queueOfflineVoucherCreate(voucher);
+  const db = env.open("user-A");
+  db.prepare("UPDATE offline_vouchers SET sync_status = 'uncertain' WHERE local_id = ?")
+    .run(voucher.localId);
+  db.prepare("UPDATE sync_outbox SET status = 'uncertain', attempt_count = 1 WHERE id = ?")
+    .run(voucher.outboxId);
+  env.state.appMode.mode = "online";
+  const breadcrumbs = [];
+  const service = loadSyncService(
+    env,
+    async () => { throw new Error("Create should not run after a verification match"); },
+    async (_requestId, payload) => ({
+      status: 200,
+      body: {
+        success: true,
+        data: {
+          transaction_type: "sale_order",
+          outcome: "matched",
+          exists: true,
+          id: "server-recovery",
+          voucher_number: "SO-recovery",
+          request_id: payload.request_id,
+          creation_source: "offline",
+          offline_created_at: payload.offline_created_at,
+          synced_at: "2026-11-17T12:00:00.000Z",
+        },
+      },
+    }),
+    {
+      addBreadcrumb: (message, context) => breadcrumbs.push({ message, context }),
+      reportError: () => {},
+    },
+  );
+
+  await service.syncPendingSaleOrders("user-A", "company-A");
+
+  assert.deepEqual(JSON.parse(JSON.stringify(breadcrumbs)), [
+    {
+      message: "Sale Order sync started",
+      context: { module: "offline_sale_order_sync", operation: "sync", sync_status: "started" },
+    },
+    {
+      message: "Sale Order sync verification started",
+      context: { module: "offline_sale_order_sync", operation: "verification", sync_status: "uncertain" },
+    },
+    {
+      message: "Sale Order sync recovery completed",
+      context: { module: "offline_sale_order_sync", operation: "recovery", sync_status: "synced" },
+    },
+  ]);
+});
+
+test("Sales Order sync reports unexpected server errors with safe diagnostics", async () => {
+  const env = createEnvironment(); await env.migrate("user-A");
+  await env.repository.queueOfflineVoucherCreate(syncVoucher("server-error", "000000000051", "000000000052"));
+  env.state.appMode.mode = "online";
+  const reported = [];
+  const serverError = structuredError(
+    503,
+    "SALE_ORDER_UNKNOWN_FAILURE",
+    "unknown_outcome",
+    "unknown_outcome",
+  );
+  const service = loadSyncService(env, async () => { throw serverError; }, undefined, {
+    addBreadcrumb: () => {},
+    reportError: (error, context) => reported.push({ error, context }),
+  });
+
+  await service.syncPendingSaleOrders("user-A", "company-A");
+
+  assert.deepEqual(JSON.parse(JSON.stringify(reported)), [
+    {
+      error: serverError,
+      context: {
+        module: "offline_sale_order_sync",
+        operation: "upload",
+        sync_status: "uncertain",
+        http_status: 503,
+        error_code: "SALE_ORDER_UNKNOWN_FAILURE",
+      },
+    },
+  ]);
 });
 
 test("lost response leaves one claimed attempt and blocks later work without retry", async () => {

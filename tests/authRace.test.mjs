@@ -467,6 +467,7 @@ test("Axios concurrent 401s keep the active sync database open for recovery, the
         },
       } },
       "@/services/authSessionGeneration": env.generation,
+      "@/services/errorReporting": { addBreadcrumb: () => {}, reportError: () => {} },
     });
     const first = loadSync().syncPendingSaleOrders("A", "company-A");
     const concurrent = api.get("/other").catch(() => undefined);

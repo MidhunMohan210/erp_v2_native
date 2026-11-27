@@ -23,6 +23,7 @@ import {
   getCurrentAuthGeneration,
   isCurrentAuthGeneration,
 } from "@/services/authSessionGeneration";
+import { addBreadcrumb, reportError } from "@/services/errorReporting";
 
 export type SaleOrderSyncResult = {
   status: "complete" | "stopped" | "busy";
@@ -55,6 +56,29 @@ function httpStatus(error: unknown): number | null {
   if (!response || typeof response !== "object" || !("status" in response))
     return null;
   return typeof response.status === "number" ? response.status : null;
+}
+
+function syncContext(
+  operation: string,
+  syncStatus: string,
+  details: { httpStatus?: number; errorCode?: string } = {},
+) {
+  return {
+    module: "offline_sale_order_sync",
+    operation,
+    sync_status: syncStatus,
+    ...(details.httpStatus !== undefined ? { http_status: details.httpStatus } : {}),
+    ...(details.errorCode ? { error_code: details.errorCode } : {}),
+  };
+}
+
+function reportUnexpectedSyncError(
+  error: unknown,
+  operation: string,
+  syncStatus: string,
+  details: { httpStatus?: number; errorCode?: string } = {},
+): void {
+  reportError(error, syncContext(operation, syncStatus, details));
 }
 
 function claimFailureDetail(error: unknown): SaleOrderSyncResult["detail"] {
@@ -157,6 +181,10 @@ export async function syncPendingSaleOrders(
   try {
     // Sync is allowed only for this user and company in Online mode.
     await assertOnlineSaleOrderSyncAccess(userId, companyId);
+    addBreadcrumb(
+      "Sale Order sync started",
+      syncContext("sync", "started"),
+    );
     while (true) {
       let job: SaleOrderSyncJob | null;
       try {
@@ -253,6 +281,10 @@ export async function syncPendingSaleOrders(
           job.outboxStatus === "uncertain");
       if (uncertain) {
         let verification;
+        addBreadcrumb(
+          "Sale Order sync verification started",
+          syncContext("verification", "uncertain"),
+        );
         // Check access and ask whether this exact saved request already exists.
         // Verification does not create another order.
         try {
@@ -267,6 +299,15 @@ export async function syncPendingSaleOrders(
           const classification = classifySaleOrderCreateError(error);
           const isAccess = classification.action === "access_required";
           const isSystem = classification.action === "system_unavailable";
+          if (
+            classification.httpStatus !== null &&
+            classification.httpStatus >= 500
+          ) {
+            reportUnexpectedSyncError(error, "verification", "uncertain", {
+              httpStatus: classification.httpStatus,
+              errorCode: classification.code ?? "VERIFICATION_HTTP_FAILURE",
+            });
+          }
           try {
             await recordSaleOrderSyncEvent(job, {
               eventType: isAccess
@@ -330,6 +371,15 @@ export async function syncPendingSaleOrders(
           verification.body?.success !== true ||
           result?.transaction_type !== "sale_order"
         ) {
+          reportUnexpectedSyncError(
+            new Error("Sale Order sync verification returned an unexpected response."),
+            "verification",
+            "manual_review",
+            {
+              httpStatus: verification.status,
+              errorCode: "VERIFICATION_RESPONSE_INVALID",
+            },
+          );
           try {
             await markSaleOrderManualReview(
               job,
@@ -338,7 +388,10 @@ export async function syncPendingSaleOrders(
                 response: verification.body,
               }),
             );
-          } catch {
+          } catch (error) {
+            reportUnexpectedSyncError(error, "recovery", "commit_uncertain", {
+              errorCode: "SQLITE_MANUAL_REVIEW_FAILED",
+            });
             report({ type: "uncertain", localId: job.localId });
             return {
               status: "stopped",
@@ -364,7 +417,10 @@ export async function syncPendingSaleOrders(
               serverDetails.syncedAt,
               true,
             );
-          } catch {
+          } catch (error) {
+            reportUnexpectedSyncError(error, "recovery", "commit_uncertain", {
+              errorCode: "SQLITE_RECOVERY_COMMIT_FAILED",
+            });
             report({ type: "uncertain", localId: job.localId });
             return {
               status: "stopped",
@@ -373,6 +429,10 @@ export async function syncPendingSaleOrders(
             };
           }
           syncedCount += 1;
+          addBreadcrumb(
+            "Sale Order sync recovery completed",
+            syncContext("recovery", "synced"),
+          );
           report({ type: "synced", localId: job.localId });
           continue;
         }
@@ -412,6 +472,14 @@ export async function syncPendingSaleOrders(
             result.outcome === "not_found" &&
             result.exists === false &&
             !canRetry;
+          if (!retryExhausted) {
+            reportUnexpectedSyncError(
+              new Error("Sale Order sync verification returned an unexpected outcome."),
+              "verification",
+              "manual_review",
+              { errorCode: "VERIFICATION_OUTCOME_INVALID" },
+            );
+          }
           try {
             await markSaleOrderManualReview(
               job,
@@ -433,6 +501,10 @@ export async function syncPendingSaleOrders(
           return { status: "stopped", syncedCount, reason: "manual_review" };
         }
         // A permitted retry uses the same frozen request and keeps its attempt history.
+        addBreadcrumb(
+          "Sale Order sync recovery permits upload",
+          syncContext("recovery", "retry_available"),
+        );
         report({ type: "current", localId: job.localId, phase: "uploading" });
       } else if (
         job.voucherSyncStatus !== "pending" ||
@@ -456,12 +528,18 @@ export async function syncPendingSaleOrders(
       try {
         await beginSaleOrderSyncAttempt(job, uncertain);
       } catch (error) {
+        const detail = claimFailureDetail(error);
+        if (detail === "local_database_error") {
+          reportUnexpectedSyncError(error, "claim", "claim_failed", {
+            errorCode: "SQLITE_CLAIM_FAILED",
+          });
+        }
         if (uncertain) report({ type: "uncertain", localId: job.localId });
         return {
           status: "stopped",
           syncedCount,
           reason: "claim_failed",
-          detail: claimFailureDetail(error),
+          detail,
         };
       }
       // Access may change after the claim; recover the job before any upload.
@@ -486,6 +564,10 @@ export async function syncPendingSaleOrders(
       let response;
       try {
         // Send the exact frozen request only after its SQLite claim is committed.
+        addBreadcrumb(
+          "Sale Order sync upload started",
+          syncContext("upload", "syncing"),
+        );
         response = await saleOrderService.createSaleOrderForSync(payload);
       } catch (error) {
         // Classify the error and save Failed, Manual Review, or Uncertain.
@@ -510,6 +592,15 @@ export async function syncPendingSaleOrders(
                 ? "server_rejection"
                 : "upload_uncertain";
         const accessRevoked = !isCurrentAuthGeneration(sessionGeneration);
+        if (
+          classification.httpStatus !== null &&
+          classification.httpStatus >= 500
+        ) {
+          reportUnexpectedSyncError(error, "upload", "uncertain", {
+            httpStatus: classification.httpStatus,
+            errorCode: classification.code ?? "UPLOAD_HTTP_FAILURE",
+          });
+        }
         try {
           if (httpStatus(error) === 401 || accessRevoked) {
             // Logout has already revoked UI access. This scoped recovery write
@@ -633,6 +724,15 @@ export async function syncPendingSaleOrders(
         saved.cmp_id !== companyId ||
         !serverDetails
       ) {
+        reportUnexpectedSyncError(
+          new Error("Sale Order sync upload returned an unconfirmed response."),
+          "upload",
+          "uncertain",
+          {
+            httpStatus: response.status,
+            errorCode: "UPLOAD_RESPONSE_INVALID",
+          },
+        );
         // Keep an unconfirmed response recoverable for a later verification.
         try {
           await setSaleOrderSyncOutcome(job, "uncertain");
@@ -651,12 +751,19 @@ export async function syncPendingSaleOrders(
           serverDetails.voucherNumber,
           serverDetails.syncedAt,
         );
-      } catch {
+      } catch (error) {
+        reportUnexpectedSyncError(error, "commit", "commit_uncertain", {
+          errorCode: "SQLITE_SYNC_COMMIT_FAILED",
+        });
         report({ type: "uncertain", localId: job.localId });
         return { status: "stopped", syncedCount, reason: "commit_uncertain" };
       }
       // Count success only after SQLite commits, then read the next job.
       syncedCount += 1;
+      addBreadcrumb(
+        "Sale Order sync upload completed",
+        syncContext("upload", "synced"),
+      );
       report({ type: "synced", localId: job.localId });
     }
   } catch {
