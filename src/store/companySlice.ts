@@ -3,10 +3,12 @@ import * as SecureStore from "expo-secure-store";
 
 import type { AppThunk } from "@/store";
 import { clearReceiptDraft } from "@/store/receiptDraftSlice";
+import { clearReceiptEdit } from "@/store/receiptEditSlice";
 import { resetVoucherDraft } from "@/store/voucherDraftSlice";
 import { resetSaleDraft } from "@/store/saleDraftSlice";
 import { resetAppMode } from "@/store/appModeSlice";
 import { queryClient } from "@/lib/queryClient";
+import { QUERY_KEYS } from "@/constants/queryKeys";
 import {
   getAuthorizedSavedCompany,
   getSelectedCompanyStorageKey,
@@ -31,11 +33,13 @@ type SelectedCompany = CompanySummary & {
 type CompanyState = {
   selectedCompany: SelectedCompany | null;
   isLoading: boolean;
+  isClearingSelection: boolean;
 };
 
 const initialState: CompanyState = {
   selectedCompany: null,
   isLoading: true,
+  isClearingSelection: false,
 };
 
 function normalizeSelectedCompany(company: CompanySummary): SelectedCompany {
@@ -57,6 +61,15 @@ const companySlice = createSlice({
       state.selectedCompany = null;
       // A Redux-only reset must reload the company from persistent storage.
       state.isLoading = true;
+      state.isClearingSelection = false;
+    },
+    beginInvalidCompanySelection: (state) => {
+      state.selectedCompany = null;
+      state.isLoading = false;
+      state.isClearingSelection = true;
+    },
+    finishInvalidCompanySelection: (state) => {
+      state.isClearingSelection = false;
     },
     finishCompanyHydration: (state) => {
       state.isLoading = false;
@@ -66,7 +79,9 @@ const companySlice = createSlice({
 
 export const {
   clearSelectedCompany,
+  beginInvalidCompanySelection,
   finishCompanyHydration,
+  finishInvalidCompanySelection,
   setSelectedCompany,
 } = companySlice.actions;
 
@@ -74,6 +89,7 @@ export const persistSelectedCompany =
   (company: CompanySummary): AppThunk =>
   async (dispatch, getState) => {
     if (getState().transactionSync.isRunning) return;
+    if (getState().company.isClearingSelection) return;
     const userId = getState().auth.user?._id;
     if (!userId) return;
     // Offline authorization is fixed to its confirmed company until the
@@ -125,9 +141,71 @@ export const persistSelectedCompany =
     await dispatch(recordVerifiedCompany(selectedCompany, userId, context.authGeneration));
   };
 
+// Only a successful server list can revoke a selection. Keep the company list
+// query itself so the user can choose another allocated company immediately.
+export const clearInvalidCompanySelection = (
+  userId: string,
+  authGeneration: number,
+  expectedCompanyId: string | null,
+): AppThunk<Promise<void>> => async (dispatch, getState) => {
+  if (!isCurrentCompanyRestoreContext({ userId, authGeneration }, getState().auth.user?._id) ||
+      getState().company.selectedCompany?._id !== (expectedCompanyId ?? undefined)) return;
+
+  const contextGeneration = advanceContextGeneration();
+  dispatch(beginInvalidCompanySelection());
+  dispatch(resetAppMode());
+  dispatch(clearReceiptDraft());
+  dispatch(clearReceiptEdit());
+  dispatch(resetVoucherDraft());
+  dispatch(resetSaleDraft());
+
+  try {
+    const isOtherQuery = (query: { queryKey: readonly unknown[] }) =>
+      query.queryKey.length !== 1 || query.queryKey[0] !== QUERY_KEYS.companies[0];
+    await queryClient.cancelQueries({ predicate: isOtherQuery });
+    if (!isCurrentContextGeneration(contextGeneration)) return;
+    queryClient.removeQueries({ predicate: isOtherQuery });
+    if (isCurrentCompanyRestoreContext({ userId, authGeneration }, getState().auth.user?._id) &&
+        isCurrentContextGeneration(contextGeneration)) {
+      await SecureStore.deleteItemAsync(getSelectedCompanyStorageKey(userId));
+    }
+  } catch (error) {
+    console.error("Failed to remove an inaccessible company selection.", error);
+  } finally {
+    if (isCurrentCompanyRestoreContext({ userId, authGeneration }, getState().auth.user?._id) &&
+        isCurrentContextGeneration(contextGeneration)) {
+      dispatch(finishInvalidCompanySelection());
+    }
+  }
+};
+
+export const reconcileAuthorizedCompanies = (
+  companies: Company[],
+  userId: string,
+  authGeneration: number,
+): AppThunk<Promise<void>> => async (dispatch, getState) => {
+  if (!isCurrentCompanyRestoreContext({ userId, authGeneration }, getState().auth.user?._id) ||
+      getState().auth.isOfflineSession) return;
+
+  const selected = getState().company.selectedCompany;
+  if (!selected) {
+    // A first hydration may have failed. A later successful refresh can still
+    // validate or discard the saved choice without treating that failure as revocation.
+    await dispatch(rehydrateSelectedCompany(userId, companies, true));
+    return;
+  }
+  const current = companies.find((company) => company._id === selected._id);
+  if (!current) {
+    await dispatch(clearInvalidCompanySelection(userId, authGeneration, selected._id));
+  } else if ((current.state ?? "") !== selected.state) {
+    await dispatch(persistSelectedCompany(current));
+  }
+};
+
 export const rehydrateSelectedCompany = (
   userId: string,
   accessibleCompanies: Company[],
+  allowAfterFailedHydration = false,
 ): AppThunk => async (dispatch, getState) => {
   const context: CompanyRestoreContext = {
     userId,
@@ -143,7 +221,9 @@ export const rehydrateSelectedCompany = (
     }
 
     // A manual choice made while this read was pending must take priority.
-    if (!getState().company.isLoading) {
+    if (getState().company.isClearingSelection ||
+        (!getState().company.isLoading && !allowAfterFailedHydration) ||
+        getState().company.selectedCompany) {
       return;
     }
 
@@ -154,6 +234,8 @@ export const rehydrateSelectedCompany = (
       dispatch(setSelectedCompany(company));
       const { recordVerifiedCompany } = await import("@/store/authSlice");
       await dispatch(recordVerifiedCompany(company, userId, context.authGeneration));
+    } else if (companyStr) {
+      await dispatch(clearInvalidCompanySelection(userId, context.authGeneration, null));
     }
   } catch (error) {
     console.error("Failed to restore the selected company.", error);

@@ -3,7 +3,7 @@ import { useRouter } from "expo-router";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { Building2, MapPin, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react-native";
 import { BottomSheetModal } from "@gorhom/bottom-sheet";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import axios from "axios";
 import { toast } from "sonner-native";
@@ -13,6 +13,7 @@ import { PageError } from "@/components/feedback/PageError";
 import { PageLoader } from "@/components/feedback/PageLoader";
 import { QUERY_KEYS } from "@/constants/queryKeys";
 import { companyService } from "@/services/company.service";
+import { useAuthorizedCompaniesQuery } from "@/hooks/queries/useAuthorizedCompaniesQuery";
 import { useAppSelector } from "@/store/hooks";
 import type { Company } from "@/types/company";
 import { ScreenHeader } from "@/components/ScreenHeader";
@@ -85,14 +86,12 @@ export default function CompanyScreen() {
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const selectedCompany = useAppSelector((state) => state.company.selectedCompany);
+  const isStaff = useAppSelector((state) => state.auth.user?.role === "staff");
   const deleteSheetRef = useRef<BottomSheetModal>(null);
   const [query, setQuery] = useState("");
   const [companyToDelete, setCompanyToDelete] = useState<Company | null>(null);
 
-  const companiesQuery = useQuery({
-    queryKey: QUERY_KEYS.companies,
-    queryFn: companyService.getCompanies,
-  });
+  const companiesQuery = useAuthorizedCompaniesQuery();
 
   const deleteCompanyMutation = useMutation({
     mutationFn: (companyId: string) => companyService.deleteCompany(companyId),
@@ -229,7 +228,9 @@ export default function CompanyScreen() {
                 No companies found
               </Text>
               <Text className="mt-1.5 text-center text-[14px] text-slate-500">
-                Try a different search term or refresh the list.
+                {isStaff && !query.trim()
+                  ? "No companies are assigned to you. Ask your admin for access."
+                  : "Try a different search term or refresh the list."}
               </Text>
             </View>
           }

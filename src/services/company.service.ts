@@ -32,7 +32,12 @@ export type CreateCompanyPayload = {
 export const companyService = {
   getCompanies: async (): Promise<Company[]> => {
     const response = await api.get<Company[]>("/api/company");
-    return response.data || [];
+    if (!Array.isArray(response.data) ||
+        !response.data.every((company) =>
+          company && typeof company._id === "string" && typeof company.name === "string")) {
+      throw new Error("Invalid company list response.");
+    }
+    return response.data;
   },
   getCompanyById: async (companyId: string): Promise<Company> => {
     const response = await api.get<Company>(`/api/company/${companyId}`);

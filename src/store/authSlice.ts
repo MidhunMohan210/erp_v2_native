@@ -2,7 +2,7 @@ import { createSlice, PayloadAction, type Dispatch } from "@reduxjs/toolkit";
 import * as SecureStore from "expo-secure-store";
 
 import type { AppThunk } from "@/store";
-import { clearSelectedCompany, setSelectedCompany } from "@/store/companySlice";
+import { clearInvalidCompanySelection, clearSelectedCompany, setSelectedCompany } from "@/store/companySlice";
 import { resetVoucherDraft } from "@/store/voucherDraftSlice";
 import { resetSaleDraft } from "@/store/saleDraftSlice";
 import { clearReceiptDraft } from "@/store/receiptDraftSlice";
@@ -430,8 +430,15 @@ export const verifyOfflineSessionForOnline = (): AppThunk<Promise<boolean>> =>
       const company = companies.find((item) => item._id === companyId);
       if (!isCurrentAuthGeneration(generation)) return false;
       if (!company) {
-        await dispatch(logoutAuth(generation));
-        return false;
+        // The login is still valid. Move online, then remove only the revoked
+        // company context so another assigned company can be selected.
+        await queueAuthChange(generation, async () => {
+          await SecureStore.setItemAsync("user", JSON.stringify(currentUser));
+          if (isCurrentAuthGeneration(generation)) dispatch(confirmOnlineSession(currentUser));
+        });
+        if (!isCurrentAuthGeneration(generation)) return false;
+        await dispatch(clearInvalidCompanySelection(user._id, generation, companyId));
+        return true;
       }
       if (getState().company.selectedCompany?._id !== companyId) return false;
       await queueAuthChange(generation, async () => {

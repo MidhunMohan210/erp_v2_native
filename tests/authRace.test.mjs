@@ -68,7 +68,15 @@ function makeEnvironment(now = Date.now()) {
   const modules = {
     "@reduxjs/toolkit": toolkit,
     "expo-secure-store": secureStore,
-    "@/store/companySlice": { clearSelectedCompany: action("company/clear"), setSelectedCompany: (company) => ({ type: "company/set", payload: company }) },
+    "@/store/companySlice": {
+      clearSelectedCompany: action("company/clear"),
+      setSelectedCompany: (company) => ({ type: "company/set", payload: company }),
+      clearInvalidCompanySelection: (userId, expectedGeneration) => async (dispatch) => {
+        if (!generation.isCurrentAuthGeneration(expectedGeneration)) return;
+        dispatch({ type: "company/clear" });
+        stored.delete(`selectedCompany.${userId}`);
+      },
+    },
     "@/store/voucherDraftSlice": { resetVoucherDraft: action("voucher/reset") },
     "@/store/saleDraftSlice": { resetSaleDraft: action("sale/reset") },
     "@/store/receiptDraftSlice": { clearReceiptDraft: action("receipt/clear") },
@@ -576,15 +584,19 @@ test("returning from an Offline session to Online verifies the user and company"
   assert.ok(JSON.parse(env.stored.get(key)).verifiedAt <= Date.now());
 });
 
-test("revoked company access cannot promote an Offline session to Online", async () => {
+test("revoked company access keeps the login and removes the Offline company selection", async () => {
   const env = makeEnvironment();
   const { user, company } = await saveOfflineSession(env);
   env.dispatch(env.auth.setCredentials({ user, token: "token-A", isOfflineSession: true }));
   env.dispatch({ type: "company/set", payload: company });
   env.setFetch(async () => ({ status: 200, ok: true, json: async () => ({ user }) }));
   env.setCompanies([]);
-  assert.equal(await env.dispatch(env.auth.verifyOfflineSessionForOnline()), false);
-  assert.equal(env.getState().auth.isAuthenticated, false);
+  assert.equal(await env.dispatch(env.auth.verifyOfflineSessionForOnline()), true);
+  assert.equal(env.getState().auth.isAuthenticated, true);
+  assert.equal(env.getState().auth.isOfflineSession, false);
+  assert.equal(env.getState().company.selectedCompany, null);
+  assert.equal(env.stored.has("selectedCompany.A"), false);
+  assert.equal(env.stored.has("token"), true);
 });
 
 test("logout during delayed Offline readiness cannot restore a stale session", async () => {

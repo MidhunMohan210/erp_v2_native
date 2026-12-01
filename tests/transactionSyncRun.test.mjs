@@ -223,10 +223,12 @@ test("company and mode actions leave context unchanged during Sync All", async (
       deleteItemAsync: async () => { storageWrites++; },
     },
     "@/store/receiptDraftSlice": { clearReceiptDraft: () => ({ type: "receipt/clear" }) },
+    "@/store/receiptEditSlice": { clearReceiptEdit: () => ({ type: "receiptEdit/clear" }) },
     "@/store/voucherDraftSlice": { resetVoucherDraft: () => ({ type: "voucher/reset" }) },
     "@/store/saleDraftSlice": { resetSaleDraft: () => ({ type: "sale/reset" }) },
     "@/store/appModeSlice": { resetAppMode: () => ({ type: "appMode/reset" }) },
     "@/lib/queryClient": { queryClient: { cancelQueries: async () => {}, clear: () => {} } },
+    "@/constants/queryKeys": { QUERY_KEYS: { companies: ["companies"] } },
     "@/services/companySelectionPersistence": {
       getSelectedCompanyStorageKey: () => "company",
       getAuthorizedSavedCompany: () => null,

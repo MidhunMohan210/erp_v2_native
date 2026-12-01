@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   View,
   Text,
@@ -15,13 +15,11 @@ import {
   BottomSheetScrollView,
   BottomSheetView,
 } from "@gorhom/bottom-sheet";
-import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { toast } from "sonner-native";
 
 import CompanySwitchOverlay from "@/components/company/CompanySwitchOverlay";
-import { QUERY_KEYS } from "@/constants/queryKeys";
-import { companyService } from "@/services/company.service";
+import { useAuthorizedCompaniesQuery } from "@/hooks/queries/useAuthorizedCompaniesQuery";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { persistSelectedCompany } from "@/store/companySlice";
 import { logoutAuth } from "@/store/authSlice";
@@ -82,30 +80,7 @@ export default function Header() {
     string | null
   >(null);
 
-  const companiesQuery = useQuery({
-    queryKey: QUERY_KEYS.companies,
-    queryFn: companyService.getCompanies,
-    enabled: !isOfflineSession,
-  });
-
-  useEffect(() => {
-    if (isCompanyLoading || !companiesQuery.data?.length) return;
-
-    // A missing or revoked saved selection requires an explicit choice.
-    if (!selectedCompany) return;
-
-    const currentCompany = companiesQuery.data.find(
-      (company) => company._id === selectedCompany._id,
-    );
-    if (
-      currentCompany &&
-      (currentCompany.state ?? "") !== selectedCompany.state
-    ) {
-      // Replaces an older persisted summary that did not include `state` with
-      // the complete API company record used for Sale tax-mode selection.
-      void dispatch(persistSelectedCompany(currentCompany));
-    }
-  }, [companiesQuery.data, dispatch, isCompanyLoading, selectedCompany]);
+  const companiesQuery = useAuthorizedCompaniesQuery(!isOfflineSession);
 
   const handleSelectCompany = async (company: Company) => {
     if (isTransactionSyncRunning) {
@@ -369,7 +344,9 @@ export default function Header() {
         !companiesQuery.isError &&
         companiesQuery.data?.length === 0 ? (
           <View className="rounded-3xl bg-slate-100 px-4 py-5">
-            <Text className="text-slate-700 font-medium">No companies found.</Text>
+            <Text className="text-slate-700 font-medium">
+              {role === "staff" ? "No companies assigned. Ask your admin for access." : "No companies found."}
+            </Text>
           </View>
         ) : null}
 

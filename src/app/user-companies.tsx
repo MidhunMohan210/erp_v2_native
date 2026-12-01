@@ -10,7 +10,7 @@ import { ScreenHeader } from "@/components/ScreenHeader";
 import { PageError } from "@/components/feedback/PageError";
 import { PageLoader } from "@/components/feedback/PageLoader";
 import { QUERY_KEYS } from "@/constants/queryKeys";
-import { companyService } from "@/services/company.service";
+import { useAuthorizedCompaniesQuery } from "@/hooks/queries/useAuthorizedCompaniesQuery";
 import { userService } from "@/services/user.service";
 import {
   getAllocatedCompanyIds,
@@ -35,11 +35,7 @@ export default function UserCompaniesScreen() {
     queryFn: () => userService.getUserById(userId as string),
     enabled: isAdmin && Boolean(userId),
   });
-  const companiesQuery = useQuery({
-    queryKey: QUERY_KEYS.companies,
-    queryFn: companyService.getCompanies,
-    enabled: isAdmin && Boolean(userId),
-  });
+  const companiesQuery = useAuthorizedCompaniesQuery(isAdmin && Boolean(userId));
   const allocationsQuery = useQuery({
     queryKey: [...QUERY_KEYS.users, userId, "companies"],
     queryFn: () => userService.getStaffCompanies(userId as string),
