@@ -17,6 +17,7 @@ import { PageError } from "@/components/feedback/PageError";
 import { PageLoader } from "@/components/feedback/PageLoader";
 import { QUERY_KEYS } from "@/constants/queryKeys";
 import { userService, type StaffUserPayload } from "@/services/user.service";
+import { useAppSelector } from "@/store/hooks";
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
@@ -162,6 +163,7 @@ export default function UserCreateScreen() {
   const userId =
     typeof userIdParam === "string" ? userIdParam : userIdParam?.[0];
   const isEditMode = Boolean(userId);
+  const isAdmin = useAppSelector((state) => state.auth.user?.role === "admin");
 
   const [showPassword, setShowPassword] = useState(false);
 
@@ -360,6 +362,15 @@ export default function UserCreateScreen() {
             className="border-t border-slate-100 bg-white px-4 pt-3"
             style={{ paddingBottom: insets.bottom + 16 }}
           >
+            {isEditMode && userId && isAdmin ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push({ pathname: "/user-companies", params: { id: userId } })}
+                className="mb-3 items-center rounded-2xl border border-[#134074] py-4"
+              >
+                <Text className="text-[15px] font-bold text-[#134074]">Set Companies</Text>
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={handleSubmit(onSubmit)}
               disabled={saveUserMutation.isPending}
@@ -382,4 +393,3 @@ export default function UserCreateScreen() {
     </View>
   );
 }
- 

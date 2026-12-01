@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleUserRound,
+  Building2,
   Mail,
   Pencil,
   Phone,
@@ -12,7 +13,6 @@ import {
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheetModal } from "@gorhom/bottom-sheet";
-import { useRef } from "react";
 import axios from "axios";
 import * as Haptics from "expo-haptics";
 import { toast } from "sonner-native";
@@ -25,15 +25,18 @@ import { ScreenHeader } from "@/components/ScreenHeader";
 import { QUERY_KEYS } from "@/constants/queryKeys";
 import { userService } from "@/services/user.service";
 import type { StaffUser } from "@/types/user";
+import { useAppSelector } from "@/store/hooks";
 
 function UserCard({
   user,
   onEdit,
   onDelete,
+  onSetCompanies,
 }: {
   user: StaffUser;
   onEdit: () => void;
   onDelete: () => void;
+  onSetCompanies?: () => void;
 }) {
   const displayName = user.name || user.userName || "Unnamed user";
   const contactLine = user.email || user.mobileNumber || "Contact unavailable";
@@ -103,6 +106,16 @@ function UserCard({
           </Pressable>
         </View>
       </View>
+      {onSetCompanies ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={onSetCompanies}
+          className="mt-4 flex-row items-center justify-center rounded-xl border border-[#134074] py-2.5"
+        >
+          <Building2 color="#134074" size={16} />
+          <Text className="ml-2 text-sm font-bold text-[#134074]">Set Companies</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -114,6 +127,7 @@ export default function UsersScreen() {
   const deleteSheetRef = useRef<BottomSheetModal>(null);
   const [query, setQuery] = useState("");
   const [userToDelete, setUserToDelete] = useState<StaffUser | null>(null);
+  const isAdmin = useAppSelector((state) => state.auth.user?.role === "admin");
 
   const usersQuery = useQuery({
     queryKey: QUERY_KEYS.users,
@@ -226,6 +240,10 @@ export default function UsersScreen() {
               user={item}
               onEdit={() => handleEditUser(item)}
               onDelete={() => handleDeleteUser(item)}
+              onSetCompanies={isAdmin ? () => router.push({
+                pathname: "/user-companies",
+                params: { id: item._id },
+              }) : undefined}
             />
           )}
           showsVerticalScrollIndicator={false}

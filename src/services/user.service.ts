@@ -1,6 +1,15 @@
 import api from "@/services/api";
 import type { StaffUser } from "@/types/user";
 
+export type UserCompanyConfig = {
+  _id: string;
+  userId: string;
+  companyId: string;
+  vanGodownId: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type StaffUserPayload = {
   userName: string;
   mobileNumber: string;
@@ -32,5 +41,18 @@ export const userService = {
 
   deleteUser: async (id: string): Promise<void> => {
     await api.delete(`/api/users/staff/${id}`);
+  },
+
+  getStaffCompanies: async (id: string): Promise<UserCompanyConfig[]> => {
+    const response = await api.get<UserCompanyConfig[]>(`/api/users/staff/${id}/companies`);
+    return response.data;
+  },
+
+  allocateCompany: async (id: string, companyId: string): Promise<void> => {
+    await api.post(`/api/users/staff/${id}/companies`, { companyId });
+  },
+
+  revokeCompany: async (id: string, companyId: string): Promise<void> => {
+    await api.delete(`/api/users/staff/${id}/companies/${companyId}`);
   },
 };
