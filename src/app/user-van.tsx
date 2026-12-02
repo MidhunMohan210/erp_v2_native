@@ -276,8 +276,11 @@ export default function UserVanScreen() {
             </Pressable>
             {choice.canRemove && detailReady ? (
               <Pressable accessibilityRole="button" onPress={() => void handleSubmit(true)}
-                disabled={isSaving} className="mt-2 items-center py-2">
-                <Text className="font-semibold text-rose-600">Remove allocation</Text>
+                disabled={isSaving}
+                className={`mt-3 items-center rounded-2xl border border-rose-200 bg-rose-50 py-3.5 ${
+                  isSaving ? "opacity-50" : ""
+                }`}>
+                <Text className="text-[15px] font-semibold text-rose-700">Remove allocation</Text>
               </Pressable>
             ) : null}
           </View>
