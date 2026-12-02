@@ -3,9 +3,10 @@ import { useLocalSearchParams } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Boxes, Building2, Check, ChevronDown, Store, Truck } from "lucide-react-native";
+import { Building2, Check, ChevronDown, Store, Truck } from "lucide-react-native";
 import { isAxiosError } from "axios";
 import { toast } from "sonner-native";
+import { Feather } from "@expo/vector-icons";
 
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { PageError } from "@/components/feedback/PageError";
@@ -144,7 +145,8 @@ export default function UserVanScreen() {
         </View>
       ) : (
         <>
-          <ScrollView className="flex-1" contentContainerClassName="px-4 py-5">
+          <ScrollView className="flex-1" contentContainerClassName="px-4 py-5"
+            contentContainerStyle={{ flexGrow: 1 }}>
             <Text className="mb-1 text-xl font-bold text-slate-900">Van allocation</Text>
             <Text className="mb-5 text-sm text-slate-500">
               Assign a Van Godown to {staffId ? userQuery.data?.name || userQuery.data?.userName || "this user" : "yourself"}.
@@ -179,13 +181,17 @@ export default function UserVanScreen() {
             ) : null}
 
             {activeCompanyId ? (
-              <View className="mt-2">
+              <View className="mt-2 flex-1">
                 <View className="mb-5 flex-row items-center rounded-2xl bg-[#eaf1fb] px-4 py-4">
                   <Truck color="#134074" size={23} />
                   <View className="ml-3 flex-1">
                     <Text className="text-xs text-slate-500">Selected Van</Text>
                     <Text className="mt-0.5 text-[15px] font-semibold text-[#134074]">
-                      {detailReady ? savedVanName || (savedGodownId ? "Assigned Godown unavailable" : "No Van selected") : "Loading..."}
+                      {vanQuery.isError || godownsQuery.isError
+                        ? "Unavailable"
+                        : detailReady
+                          ? savedVanName || (savedGodownId ? "Assigned Godown unavailable" : "No Van selected")
+                          : "Loading..."}
                     </Text>
                   </View>
                 </View>
@@ -194,13 +200,21 @@ export default function UserVanScreen() {
                   <Text className="text-xs text-slate-500">Single selection</Text>
                 </View>
                 {vanQuery.isError || godownsQuery.isError ? (
-                  <View className="rounded-2xl border border-rose-100 bg-white p-4">
-                    <Text accessibilityRole="alert" className="text-sm text-rose-600">Could not load the Van allocation or Godowns.</Text>
+                  <View className="min-h-[260px] flex-1 items-center justify-center px-5">
+                    <View className="mb-4 h-14 w-14 items-center justify-center rounded-full bg-rose-50">
+                      <Feather name="wifi-off" size={24} color="#f43f5e" />
+                    </View>
+                    <Text accessibilityRole="alert" className="mb-2 text-center text-[16px] font-bold text-slate-800">
+                      Could not load Van setup
+                    </Text>
+                    <Text className="mb-6 text-center text-[14px] leading-5 text-slate-400">
+                      Check the connection and try again.
+                    </Text>
                     <Pressable accessibilityRole="button" onPress={() => {
                       void vanQuery.refetch();
                       void godownsQuery.refetch();
-                    }} className="mt-3 self-start rounded-xl bg-[#134074] px-4 py-2">
-                      <Text className="font-semibold text-white">Try Again</Text>
+                    }} className="rounded-2xl bg-[#134074] px-6 py-3">
+                      <Text className="text-[14px] font-semibold text-white">Try Again</Text>
                     </Pressable>
                   </View>
                 ) : !detailReady ? (
@@ -235,7 +249,6 @@ export default function UserVanScreen() {
                                   {selected ? <View className="h-2.5 w-2.5 rounded-full bg-white" /> : null}
                                 </View>
                                 <View className="mr-3 h-9 w-9 items-center justify-center rounded-xl bg-[#eaf1fb]">
-                                  {/* <Boxes color="#134074" size={20} /> */}
                                   <Store color="#134074" size={20} />
                                 </View>
                                 <Text className="flex-1 text-[15px] font-semibold text-slate-900">{godown.label}</Text>
