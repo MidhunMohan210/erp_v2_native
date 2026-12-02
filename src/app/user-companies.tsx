@@ -130,7 +130,7 @@ export default function UserCompaniesScreen() {
     (allocationsQuery.isError && !allocationsQuery.data);
 
   return (
-    <View className="flex-1 bg-slate-50">
+    <View className="flex-1 bg-white">
       <ScreenHeader title="Set Companies" showBack />
       {isError ? (
         <PageError
@@ -147,11 +147,9 @@ export default function UserCompaniesScreen() {
       ) : (
         <>
           <ScrollView className="flex-1" contentContainerClassName="px-4 py-5">
-            <Text className="mb-1 text-lg font-extrabold text-slate-900">
-              {userQuery.data?.userName || userQuery.data?.name || "Staff user"}
-            </Text>
+            <Text className="mb-1 text-xl font-bold text-slate-900">Company access</Text>
             <Text className="mb-5 text-sm text-slate-500">
-              Select companies for this user. Access restrictions are not active yet.
+              Manage companies accessible to {userQuery.data?.name || userQuery.data?.userName || "this user"}.
             </Text>
 
             {companiesQuery.data?.length === 0 ? (
@@ -163,36 +161,59 @@ export default function UserCompaniesScreen() {
                 </Text>
               </View>
             ) : (
-              companiesQuery.data?.map((company) => {
-                const checked = selectedIds.includes(company._id);
-                return (
-                  <Pressable
-                    key={company._id}
-                    accessibilityRole="checkbox"
-                    accessibilityLabel={company.name}
-                    accessibilityState={{ checked, disabled: isSaving }}
-                    disabled={isSaving}
-                    onPress={() => {
-                      setSaveError("");
-                      setSelectedIds((current) =>
-                        checked
-                          ? current.filter((id) => id !== company._id)
-                          : [...current, company._id],
-                      );
-                    }}
-                    className="mb-3 flex-row items-center rounded-2xl border border-slate-100 bg-white p-4"
-                  >
-                    <View className={`mr-3 h-6 w-6 items-center justify-center rounded-md border ${
-                      checked ? "border-[#134074] bg-[#134074]" : "border-slate-300 bg-white"
-                    }`}>
-                      {checked ? <Check color="#ffffff" size={16} strokeWidth={3} /> : null}
-                    </View>
-                    <Text className="flex-1 text-[15px] font-semibold text-slate-900">
-                      {company.name}
-                    </Text>
-                  </Pressable>
-                );
-              })
+              <>
+                <View className="mb-5 flex-row items-center rounded-2xl bg-[#eaf1fb] px-4 py-4">
+                  <Building2 color="#134074" size={20} />
+                  <Text className="ml-3 text-[15px] font-semibold text-[#134074]">
+                    {selectedIds.length} of {companiesQuery.data?.length ?? 0} companies selected
+                  </Text>
+                </View>
+                <View className="overflow-hidden rounded-3xl border border-slate-100 bg-white px-4">
+                  {companiesQuery.data?.map((company, index) => {
+                    const checked = selectedIds.includes(company._id);
+                    return (
+                      <View key={company._id}>
+                        <Pressable
+                          accessibilityRole="checkbox"
+                          accessibilityLabel={company.name}
+                          accessibilityState={{ checked, disabled: isSaving }}
+                          disabled={isSaving}
+                          onPress={() => {
+                            setSaveError("");
+                            setSelectedIds((current) =>
+                              checked
+                                ? current.filter((id) => id !== company._id)
+                                : [...current, company._id],
+                            );
+                          }}
+                          className="flex-row items-center py-4"
+                        >
+                          <View className="mr-3 h-10 w-10 items-center justify-center rounded-xl bg-slate-100">
+                            <Building2 color="#64748b" size={20} />
+                          </View>
+                          <View className="flex-1">
+                            <Text className="text-[15px] font-semibold text-slate-900">{company.name}</Text>
+                            <Text className="mt-0.5 text-xs text-slate-500">
+                              {checked ? "Access granted" : "No access"}
+                            </Text>
+                          </View>
+                          <View className={`h-6 w-6 items-center justify-center rounded-full border ${
+                            checked ? "border-[#134074] bg-[#134074]" : "border-slate-300 bg-white"
+                          }`}>
+                            {checked ? <Check color="#ffffff" size={16} strokeWidth={3} /> : null}
+                          </View>
+                        </Pressable>
+                        {index < (companiesQuery.data?.length ?? 0) - 1 ? (
+                          <View className="h-px bg-slate-100" />
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View>
+                <Text className="mt-4 text-xs text-slate-500">
+                  The user can access only the companies selected above.
+                </Text>
+              </>
             )}
             {saveError ? (
               <Text accessibilityRole="alert" className="mt-2 text-sm text-rose-600">
@@ -212,7 +233,7 @@ export default function UserCompaniesScreen() {
             >
               {isSaving ? <ActivityIndicator color="#ffffff" /> : (
                 <Text className="text-[15px] font-bold text-white">
-                  {saveError ? "Retry changes" : "Save companies"}
+                  {saveError ? "Retry changes" : "Save Changes"}
                 </Text>
               )}
             </Pressable>

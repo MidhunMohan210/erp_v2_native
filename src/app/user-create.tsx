@@ -363,12 +363,10 @@ export default function UserCreateScreen() {
             style={{ paddingBottom: insets.bottom + 16 }}
           >
             {isEditMode && userId && isAdmin ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => router.push({ pathname: "/user-companies", params: { id: userId } })}
-                className="mb-3 items-center rounded-2xl border border-[#134074] py-4"
-              >
-                <Text className="text-[15px] font-bold text-[#134074]">Set Companies</Text>
+              <Pressable accessibilityRole="button"
+                onPress={() => router.push({ pathname: "/configure-user", params: { id: userId } })}
+                className="mb-3 items-center rounded-2xl border border-[#134074] py-4">
+                <Text className="text-[15px] font-bold text-[#134074]">Configure User</Text>
               </Pressable>
             ) : null}
             <Pressable

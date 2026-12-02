@@ -10,6 +10,18 @@ export type UserCompanyConfig = {
   updatedAt: string;
 };
 
+export type VanAllocation = {
+  userId: string;
+  companyId: string;
+  vanGodownId: string | null;
+};
+
+function vanUrl(companyId: string, staffId?: string): string {
+  return staffId
+    ? `/api/users/staff/${staffId}/companies/${companyId}/van`
+    : `/api/users/me/companies/${companyId}/van`;
+}
+
 export type StaffUserPayload = {
   userName: string;
   mobileNumber: string;
@@ -54,5 +66,24 @@ export const userService = {
 
   revokeCompany: async (id: string, companyId: string): Promise<void> => {
     await api.delete(`/api/users/staff/${id}/companies/${companyId}`);
+  },
+
+  getVanAllocation: async (companyId: string, staffId?: string): Promise<VanAllocation> => {
+    const response = await api.get<VanAllocation>(vanUrl(companyId, staffId));
+    return response.data;
+  },
+
+  setVanAllocation: async (
+    companyId: string,
+    vanGodownId: string,
+    staffId?: string,
+  ): Promise<VanAllocation> => {
+    const response = await api.put<VanAllocation>(vanUrl(companyId, staffId), { vanGodownId });
+    return response.data;
+  },
+
+  removeVanAllocation: async (companyId: string, staffId?: string): Promise<VanAllocation> => {
+    const response = await api.delete<VanAllocation>(vanUrl(companyId, staffId));
+    return response.data;
   },
 };

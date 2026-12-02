@@ -2,14 +2,13 @@ import { useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CircleUserRound,
-  Building2,
-  Mail,
+  ChevronRight,
+  Settings2,
   Pencil,
-  Phone,
   Plus,
   RefreshCw,
   Trash2,
+  Truck,
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheetModal } from "@gorhom/bottom-sheet";
@@ -26,95 +25,68 @@ import { QUERY_KEYS } from "@/constants/queryKeys";
 import { userService } from "@/services/user.service";
 import type { StaffUser } from "@/types/user";
 import { useAppSelector } from "@/store/hooks";
+import { HeaderMenu } from "@/components/headers/HeaderMenu";
 
 function UserCard({
   user,
   onEdit,
   onDelete,
-  onSetCompanies,
+  onConfigure,
 }: {
   user: StaffUser;
   onEdit: () => void;
   onDelete: () => void;
-  onSetCompanies?: () => void;
+  onConfigure?: () => void;
 }) {
   const displayName = user.name || user.userName || "Unnamed user";
   const contactLine = user.email || user.mobileNumber || "Contact unavailable";
+  const allocationsQuery = useQuery({
+    queryKey: [...QUERY_KEYS.users, user._id, "companies"],
+    queryFn: () => userService.getStaffCompanies(user._id),
+    enabled: Boolean(onConfigure),
+  });
+  const allocations = allocationsQuery.data ?? [];
+  const vanCount = allocations.filter((item) => item.vanGodownId).length;
 
   return (
-    <View className="mb-3 rounded-3xl border border-slate-100 bg-white p-4 shadow-sm shadow-slate-900/10">
+    <View className="mb-3 rounded-3xl border border-slate-200 bg-white p-4">
       <View className="flex-row items-center justify-between">
         <View className="flex-1 flex-row items-center pr-3">
-          <View className="h-12 w-12 items-center justify-center rounded-2xl bg-violet-50">
-            <CircleUserRound color="#5b21b6" size={24} strokeWidth={2.1} />
+          <View className="h-12 w-12 items-center justify-center rounded-2xl bg-[#eaf1fb]">
+            <Text className="text-xl font-bold text-[#134074]">{displayName.charAt(0).toUpperCase()}</Text>
           </View>
 
           <View className="ml-3 flex-1">
-            <View className="flex-row items-center justify-between">
-              <Text
-                numberOfLines={1}
-                className="shrink truncate text-[16px] font-extrabold text-slate-900"
-              >
-                {displayName}
-              </Text>
-
-              {/* <View className="rounded-full bg-[#e8f1ff] px-2.5 py-1">
-              <Text className="text-[13px] font-bold text-[#134074]">
-                {roleLabel}
-              </Text>
-            </View> */}
-            </View>
-
-            <View className="mt-1 flex-row items-center">
-              <Mail color="#64748b" size={13} strokeWidth={2} />
-              <Text
-                numberOfLines={1}
-                className="ml-1.5 flex-1 text-sm text-slate-500 truncate max-w-[150px]"
-              >
-                {contactLine}
-              </Text>
-            </View>
-
-            {user.mobileNumber ? (
-              <View className="mt-1 flex-row items-center">
-                <Phone color="#64748b" size={13} strokeWidth={2} />
-                <Text
-                  numberOfLines={1}
-                  className="ml-1.5 flex-1 text-sm text-slate-500 truncate max-w-[150px]"
-                >
-                  {user.mobileNumber}
-                </Text>
-              </View>
-            ) : null}
+            <Text numberOfLines={1} className="text-[16px] font-bold text-slate-900">{displayName}</Text>
+            <Text className="mt-0.5 text-sm text-slate-500">Staff member</Text>
+            <Text numberOfLines={1} className="mt-0.5 text-sm text-slate-500">{contactLine}</Text>
           </View>
         </View>
 
-        <View className="flex-row items-center gap-2">
-          <Pressable
-            hitSlop={10}
-            onPress={onEdit}
-            className="h-9 w-9 items-center justify-center rounded-xl bg-slate-100"
-          >
-            <Pencil color="#134074" size={17} strokeWidth={2.2} />
-          </Pressable>
-          <Pressable
-            hitSlop={10}
-            onPress={onDelete}
-            className="h-9 w-9 items-center justify-center rounded-xl bg-rose-50"
-          >
-            <Trash2 color="#ff0f4b" size={18} strokeWidth={2.1} />
-          </Pressable>
-        </View>
+        <HeaderMenu items={[
+          { label: "Edit user", icon: Pencil, onPress: onEdit },
+          { label: "Delete user", icon: Trash2, onPress: onDelete, destructive: true },
+        ]} />
       </View>
-      {onSetCompanies ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={onSetCompanies}
-          className="mt-4 flex-row items-center justify-center rounded-xl border border-[#134074] py-2.5"
-        >
-          <Building2 color="#134074" size={16} />
-          <Text className="ml-2 text-sm font-bold text-[#134074]">Set Companies</Text>
-        </Pressable>
+      {onConfigure ? (
+        <>
+          <View className="mt-4 flex-row border-t border-slate-100 pt-3">
+            <View className="flex-1">
+              <Text className="text-xs text-slate-500">Company access</Text>
+              <Text className="mt-1 text-sm font-semibold text-[#134074]">{allocationsQuery.isLoading ? "Loading..." : allocationsQuery.isError ? "Unavailable" : `${allocations.length} ${allocations.length === 1 ? "company" : "companies"}`}</Text>
+            </View>
+            <View className="flex-1">
+              <Text className="text-xs text-slate-500">Van allocation</Text>
+              <Text className="mt-1 text-sm font-semibold text-slate-900">{allocationsQuery.isLoading ? "Loading..." : allocationsQuery.isError ? "Unavailable" : vanCount ? `${vanCount} assigned` : "Not assigned"}</Text>
+            </View>
+          </View>
+          <Pressable accessibilityRole="button" onPress={onConfigure}
+            className="mt-4 flex-row items-center justify-center rounded-2xl bg-[#134074] py-3.5">
+            <Settings2 color="#ffffff" size={17} />
+            <Text className="ml-2 text-[15px] font-semibold text-white">Configure User</Text>
+            <ChevronRight color="#ffffff" size={19} className="ml-1" />
+          </Pressable>
+        </>
       ) : null}
     </View>
   );
@@ -198,7 +170,7 @@ export default function UsersScreen() {
   };
 
   return (
-    <View className="flex-1 bg-slate-50">
+    <View className="flex-1 bg-white">
       <ScreenHeader
         title="Users"
         menuItems={[
@@ -212,6 +184,11 @@ export default function UsersScreen() {
             icon: RefreshCw,
             onPress: () => void usersQuery.refetch(),
           },
+          ...(isAdmin ? [{
+            label: "Set My Van",
+            icon: Truck,
+            onPress: () => router.push("/user-van"),
+          }] : []),
         ]}
         showSearch
         searchValue={query}
@@ -230,7 +207,7 @@ export default function UsersScreen() {
       ) : (
         <FlatList
           className="flex-1"
-          contentContainerClassName="bg-slate-50 px-4 pt-[14px]"
+          contentContainerClassName="bg-white px-4 pt-[14px]"
           contentContainerStyle={{ paddingBottom: insets.bottom + 110 }}
           data={filteredUsers}
           keyExtractor={(item) => item._id}
@@ -240,8 +217,8 @@ export default function UsersScreen() {
               user={item}
               onEdit={() => handleEditUser(item)}
               onDelete={() => handleDeleteUser(item)}
-              onSetCompanies={isAdmin ? () => router.push({
-                pathname: "/user-companies",
+              onConfigure={isAdmin ? () => router.push({
+                pathname: "/configure-user",
                 params: { id: item._id },
               }) : undefined}
             />

@@ -175,7 +175,7 @@ export default function CompanyScreen() {
   };
 
   return (
-    <View className="flex-1 bg-slate-50">
+    <View className="flex-1 bg-white">
       <ScreenHeader
         title="Companies"
         menuItems={[
@@ -207,7 +207,7 @@ export default function CompanyScreen() {
       ) : (
         <FlatList
           className="flex-1"
-          contentContainerClassName="bg-slate-50 px-4 pt-[14px]"
+          contentContainerClassName="bg-white px-4 pt-[14px]"
           contentContainerStyle={{ paddingBottom: insets.bottom + 110 }}
           data={filteredCompanies}
           keyExtractor={(item) => item._id}
