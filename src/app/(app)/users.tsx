@@ -8,7 +8,6 @@ import {
   Plus,
   RefreshCw,
   Trash2,
-  Truck,
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheetModal } from "@gorhom/bottom-sheet";
@@ -104,6 +103,7 @@ export default function UsersScreen() {
   const usersQuery = useQuery({
     queryKey: QUERY_KEYS.users,
     queryFn: userService.getUsers,
+    enabled: isAdmin,
   });
 
   const deleteUserMutation = useMutation({
@@ -169,6 +169,17 @@ export default function UsersScreen() {
     deleteUserMutation.mutate(userToDelete._id);
   };
 
+  if (!isAdmin) {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Users" />
+        <View className="flex-1 items-center justify-center px-6">
+          <Text className="text-sm text-slate-600">Admin access required.</Text>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View className="flex-1 bg-white">
       <ScreenHeader
@@ -184,11 +195,6 @@ export default function UsersScreen() {
             icon: RefreshCw,
             onPress: () => void usersQuery.refetch(),
           },
-          ...(isAdmin ? [{
-            label: "Set My Van",
-            icon: Truck,
-            onPress: () => router.push("/user-van"),
-          }] : []),
         ]}
         showSearch
         searchValue={query}

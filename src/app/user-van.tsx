@@ -36,6 +36,7 @@ export default function UserVanScreen() {
   const staffId = typeof params.id === "string" ? params.id : params.id?.[0];
   const dispatch = useAppDispatch();
   const isAdmin = useAppSelector((state) => state.auth.user?.role === "admin");
+  const isStaff = useAppSelector((state) => state.auth.user?.role === "staff");
   const currentUserId = useAppSelector((state) => state.auth.user?._id ?? "");
   const hasFrozenVanSubmission = useAppSelector(
     (state) => state.saleDraft.vanSale.submittedPayload !== null,
@@ -53,7 +54,10 @@ export default function UserVanScreen() {
     queryFn: () => userService.getUserById(staffId as string),
     enabled: isAdmin && Boolean(staffId),
   });
-  const companiesQuery = useAuthorizedCompaniesQuery(isAdmin);
+  // A staff member's company allocation is their existing Van Sale permission.
+  // The backend verifies that allocation again before it accepts a change.
+  const canManageThisAllocation = staffId ? isAdmin : isAdmin || isStaff;
+  const companiesQuery = useAuthorizedCompaniesQuery(canManageThisAllocation);
   const allocationsQuery = useQuery({
     queryKey: [...QUERY_KEYS.users, staffId, "companies"],
     queryFn: () => userService.getStaffCompanies(staffId as string),
@@ -85,10 +89,13 @@ export default function UserVanScreen() {
   const vanQuery = useVanAllocationQuery(
     allocationUserId,
     activeCompanyId,
-    isAdmin && baseReady && Boolean(activeCompanyId),
+    canManageThisAllocation && baseReady && Boolean(activeCompanyId),
     staffId,
   );
-  const godownsQuery = useGodownListQuery(activeCompanyId, isAdmin && baseReady && Boolean(activeCompanyId));
+  const godownsQuery = useGodownListQuery(
+    activeCompanyId,
+    canManageThisAllocation && baseReady && Boolean(activeCompanyId),
+  );
 
   useEffect(() => {
     if (vanQuery.isSuccess && godownsQuery.isSuccess) {
@@ -109,12 +116,16 @@ export default function UserVanScreen() {
         (remove ? !choice.canRemove : !choice.canSave || !selectedGodownId)) return;
     setIsSaving(true);
     setSaveError("");
+    let clearedVanDraft = false;
     try {
       const result = remove
         ? await userService.removeVanAllocation(activeCompanyId, staffId)
         : await userService.setVanAllocation(activeCompanyId, selectedGodownId as string, staffId);
       queryClient.setQueryData(vanQueryKey, result);
-      void invalidateVanSaleProductQueries(queryClient, activeCompanyId);
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: vanQueryKey }),
+        invalidateVanSaleProductQueries(queryClient, activeCompanyId),
+      ]);
       // Only the affected user's Van draft becomes unsafe. Pending submission
       // records keep their frozen request body for read-only reconciliation.
       if (
@@ -123,12 +134,17 @@ export default function UserVanScreen() {
         !hasFrozenVanSubmission
       ) {
         dispatch(resetSaleDraft("van_sale"));
+        clearedVanDraft = true;
       }
       setSelectedGodownId(result.vanGodownId);
       if (staffId) {
         void queryClient.invalidateQueries({ queryKey: [...QUERY_KEYS.users, staffId, "companies"] });
       }
-      toast.success(remove ? "Van allocation removed" : "Van allocation saved");
+      toast.success(
+        clearedVanDraft
+          ? "Van allocation saved. Your unsent Van Sale draft was cleared because the Van Godown changed."
+          : remove ? "Van allocation removed" : "Van allocation saved",
+      );
     } catch (error) {
       setSaveError(errorMessage(error));
     } finally {
@@ -137,7 +153,7 @@ export default function UserVanScreen() {
   };
 
   const title = staffId ? "Set Van" : "Set My Van";
-  if (!isAdmin) {
+  if (!canManageThisAllocation) {
     return <View className="flex-1 bg-white"><ScreenHeader title={title} showBack />
       <View className="flex-1 items-center justify-center px-6"><Text className="text-sm text-slate-600">Admin access required.</Text></View>
     </View>;

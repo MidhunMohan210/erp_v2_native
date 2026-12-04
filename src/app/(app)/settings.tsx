@@ -1,7 +1,7 @@
 import { Alert, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Boxes, DatabaseBackup, Keyboard, Printer, PlugZap, RefreshCw, TestTube2 } from "lucide-react-native";
+import { Boxes, DatabaseBackup, Keyboard, Printer, PlugZap, RefreshCw, TestTube2, Truck } from "lucide-react-native";
 import { SettingsNavRow } from "@/components/vouchers/VoucherUi";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { useAppSelector } from "@/store/hooks";
@@ -41,6 +41,13 @@ export default function SettingsScreen() {
         }}
       >
         <View className="">
+          <SettingsNavRow
+            title="Set My Van"
+            description="Choose the Godown used for your Van Sales"
+            icon={Truck}
+            iconColor="#134074"
+            onPress={() => router.push("/user-van")}
+          />
           <SettingsNavRow
             title="Data Entry"
             icon={Keyboard}

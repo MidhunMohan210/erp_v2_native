@@ -33,6 +33,7 @@ import  SettingsIcon from "../../../assets/home/settings.png";
 const COLORS = {
   primary: "#134074",
   inactive: "#a9cdd5",
+  restricted: "#cbd5e1",
   surface: "#ffffff",
 };
 
@@ -68,24 +69,26 @@ function getNotchPath(width: number, height: number) {
 type TabButtonProps = {
   icon: ImageSourcePropType;
   isFocused: boolean;
+  isRestricted?: boolean;
   onPress: () => void;
 };
 
 type TabIcon = ImageSourcePropType;
 
-function TabButton({ icon, isFocused, onPress }: TabButtonProps) {
+function TabButton({ icon, isFocused, isRestricted = false, onPress }: TabButtonProps) {
   const scale = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
     Animated.spring(scale, {
-      toValue: isFocused ? 1.08 : 1,
+      toValue: isRestricted ? 1 : isFocused ? 1.08 : 1,
       useNativeDriver: true,
       tension: 200,
       friction: 14,
     }).start();
-  }, [isFocused, scale]);
+  }, [isFocused, isRestricted, scale]);
 
   const handlePressIn = () => {
+    if (isRestricted) return;
     Animated.spring(scale, {
       toValue: 0.88,
       useNativeDriver: true,
@@ -95,6 +98,7 @@ function TabButton({ icon, isFocused, onPress }: TabButtonProps) {
   };
 
   const handlePressOut = () => {
+    if (isRestricted) return;
     Animated.spring(scale, {
       toValue: isFocused ? 1.08 : 1,
       useNativeDriver: true,
@@ -109,6 +113,8 @@ function TabButton({ icon, isFocused, onPress }: TabButtonProps) {
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       android_ripple={null}
+      accessibilityLabel={isRestricted ? "Admin access only" : undefined}
+      accessibilityHint={isRestricted ? "This area is available to administrators only" : undefined}
       className="h-16 w-16 items-center justify-center"
     >
       <Animated.View
@@ -121,7 +127,7 @@ function TabButton({ icon, isFocused, onPress }: TabButtonProps) {
           style={{
             width: 24,
             height: 24,
-            tintColor: isFocused ? COLORS.primary : COLORS.inactive,
+            tintColor: isRestricted ? COLORS.restricted : isFocused ? COLORS.primary : COLORS.inactive,
           }}
         />
       </Animated.View>
@@ -224,6 +230,7 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
   const [barWidth, setBarWidth] = useState(0);
   const [isCreateSheetVisible, setIsCreateSheetVisible] = useState(false);
   const user = useAppSelector((store) => store.auth.user);
+  const isAdmin = user?.role === "admin";
   const companyId = useAppSelector(
     (store) => store.company.selectedCompany?._id ?? "",
   );
@@ -354,8 +361,13 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
                 (stateRoute) => stateRoute.key === route.key,
               );
               const isFocused = state.index === routeIndex;
+              const isRestricted = !isAdmin && (route.name === "company" || route.name === "users");
               const icon = icons[route.name] ?? HomeIcon;
               const onPress = () => {
+                if (isRestricted) {
+                  toast.error("Admin access only");
+                  return;
+                }
                 const event = navigation.emit({
                   type: "tabPress",
                   target: route.key,
@@ -369,6 +381,7 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
                   key={route.key}
                   icon={icon}
                   isFocused={isFocused}
+                  isRestricted={isRestricted}
                   onPress={onPress}
                 />
               );
@@ -383,8 +396,13 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
                 (stateRoute) => stateRoute.key === route.key,
               );
               const isFocused = state.index === routeIndex;
+              const isRestricted = !isAdmin && (route.name === "company" || route.name === "users");
               const icon = icons[route.name] ?? HomeIcon;
               const onPress = () => {
+                if (isRestricted) {
+                  toast.error("Admin access only");
+                  return;
+                }
                 const event = navigation.emit({
                   type: "tabPress",
                   target: route.key,
@@ -398,6 +416,7 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
                   key={route.key}
                   icon={icon}
                   isFocused={isFocused}
+                  isRestricted={isRestricted}
                   onPress={onPress}
                 />
               );

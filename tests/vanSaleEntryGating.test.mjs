@@ -18,6 +18,18 @@ const vanSetup = readFileSync(
   new URL("../src/app/user-van.tsx", import.meta.url),
   "utf8",
 );
+const settings = readFileSync(
+  new URL("../src/app/(app)/settings.tsx", import.meta.url),
+  "utf8",
+);
+const users = readFileSync(
+  new URL("../src/app/(app)/users.tsx", import.meta.url),
+  "utf8",
+);
+const companies = readFileSync(
+  new URL("../src/app/(app)/company.tsx", import.meta.url),
+  "utf8",
+);
 const saleCreate = readFileSync(
   new URL("../src/app/sale-create.tsx", import.meta.url),
   "utf8",
@@ -50,6 +62,24 @@ test("confirmed reassignment clears only the active user's Van draft", () => {
   assert.match(vanSetup, /!hasFrozenVanSubmission/);
   assert.match(vanSetup, /dispatch\(resetSaleDraft\("van_sale"\)\)/);
   assert.match(vanSetup, /invalidateVanSaleProductQueries/);
+});
+
+test("Van setup is available from Settings for users with existing company access", () => {
+  assert.match(settings, /title="Set My Van"/);
+  assert.match(settings, /router\.push\("\/user-van"\)/);
+  assert.match(vanSetup, /const canManageThisAllocation = staffId \? isAdmin : isAdmin \|\| isStaff/);
+  assert.match(vanSetup, /useAuthorizedCompaniesQuery\(canManageThisAllocation\)/);
+});
+
+test("Company and user management remain admin-only outside the tab bar", () => {
+  assert.match(tabLayout, /const isRestricted = !isAdmin && \(route\.name === "company" \|\| route\.name === "users"\)/);
+  assert.match(tabLayout, /toast\.error\("Admin access only"\)/);
+  assert.match(tabLayout, /restricted: "#cbd5e1"/);
+  assert.match(users, /enabled: isAdmin/);
+  assert.match(users, /Admin access required\./);
+  assert.doesNotMatch(users, /label: "Set My Van"/);
+  assert.match(companies, /useAuthorizedCompaniesQuery\(isAdmin\)/);
+  assert.match(companies, /Admin access required\./);
 });
 
 test("Van Sale creation reuses the Sale form with a current allocation", () => {

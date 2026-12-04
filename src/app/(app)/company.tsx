@@ -86,12 +86,12 @@ export default function CompanyScreen() {
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const selectedCompany = useAppSelector((state) => state.company.selectedCompany);
-  const isStaff = useAppSelector((state) => state.auth.user?.role === "staff");
+  const isAdmin = useAppSelector((state) => state.auth.user?.role === "admin");
   const deleteSheetRef = useRef<BottomSheetModal>(null);
   const [query, setQuery] = useState("");
   const [companyToDelete, setCompanyToDelete] = useState<Company | null>(null);
 
-  const companiesQuery = useAuthorizedCompaniesQuery();
+  const companiesQuery = useAuthorizedCompaniesQuery(isAdmin);
 
   const deleteCompanyMutation = useMutation({
     mutationFn: (companyId: string) => companyService.deleteCompany(companyId),
@@ -174,6 +174,17 @@ export default function CompanyScreen() {
     router.push("/company-create");
   };
 
+  if (!isAdmin) {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Companies" />
+        <View className="flex-1 items-center justify-center px-6">
+          <Text className="text-sm text-slate-600">Admin access required.</Text>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View className="flex-1 bg-white">
       <ScreenHeader
@@ -228,9 +239,7 @@ export default function CompanyScreen() {
                 No companies found
               </Text>
               <Text className="mt-1.5 text-center text-[14px] text-slate-500">
-                {isStaff && !query.trim()
-                  ? "No companies are assigned to you. Ask your admin for access."
-                  : "Try a different search term or refresh the list."}
+                Try a different search term or refresh the list.
               </Text>
             </View>
           }

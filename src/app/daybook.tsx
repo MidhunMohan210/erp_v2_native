@@ -19,7 +19,6 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
-  Truck,
   Plus,
   X,
 } from "lucide-react-native";
@@ -33,6 +32,7 @@ import {
   getDefaultDaybookFilters,
 } from "@/components/daybook/DaybookFilterSheet";
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { TransactionVoucherIcon } from "@/components/vouchers/TransactionVoucherIcon";
 import { useDaybookQuery } from "@/hooks/queries/voucherQueries";
 import { useOfflineDaybookQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { usePendingSubmissionsQuery } from "@/hooks/queries/pendingSubmissionQueries";
@@ -902,11 +902,12 @@ export default function DaybookScreen() {
                 <View
                   className={`h-10 w-10 items-center justify-center rounded-xl ${badgeStyle.backgroundClass}`}
                 >
-                  {item.voucher_type === "sale" && item.sale_type === "van_sale" ? (
-                    <Truck color={badgeStyle.iconColor} size={20} strokeWidth={2.3} />
-                  ) : (
-                    <ShoppingBag color={badgeStyle.iconColor} size={20} strokeWidth={2.3} />
-                  )}
+                  <TransactionVoucherIcon
+                    voucherType={item.voucher_type}
+                    saleType={item.sale_type}
+                    color={badgeStyle.iconColor}
+                    size={15}
+                  />
                 </View>
 
                 <View className="ml-3 min-w-0 flex-1">
