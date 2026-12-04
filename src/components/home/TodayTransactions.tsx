@@ -7,7 +7,13 @@ import {
   Text,
   View,
 } from "react-native";
-import { FileText, Truck } from "lucide-react-native";
+import {
+  ClipboardList,
+  FileText,
+  ReceiptText,
+  ShoppingBag,
+  Truck,
+} from "lucide-react-native";
 
 import { useOfflineSaleOrderListQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { useTodayTransactionsQuery } from "@/hooks/queries/voucherQueries";
@@ -38,6 +44,22 @@ function getTransactionTypeLabel(
   return "Transaction";
 }
 
+function TransactionIcon({ transaction }: { transaction: VoucherListItem }) {
+  const voucherType = transaction.voucher_type.toLowerCase();
+  const iconProps = { color: "#134074", size: 19, strokeWidth: 2.3 };
+
+  if (voucherType === "sale" && transaction.sale_type === "van_sale") {
+    return <Truck {...iconProps} />;
+  }
+  if (voucherType === "sale") return <ShoppingBag {...iconProps} />;
+  if (voucherType === "receipt") return <ReceiptText {...iconProps} />;
+  if (voucherType === "saleorder" || voucherType === "sale_order") {
+    return <ClipboardList {...iconProps} />;
+  }
+
+  return <FileText {...iconProps} />;
+}
+
 type TransactionRowProps = {
   transaction: VoucherListItem;
   onPress: () => void;
@@ -59,13 +81,7 @@ function TransactionRow({ transaction, onPress }: TransactionRowProps) {
       className="flex-row items-center rounded-2xl bg-white px-4 py-3.5"
     >
       <View className="h-10 w-10 items-center justify-center rounded-xl bg-[#EAF2F8]">
-        {transaction.voucher_type === "sale" && transaction.sale_type === "van_sale" ? (
-          <Truck color="#134074" size={19} strokeWidth={2.3} />
-        ) : (
-          <Text className="text-[12px] font-extrabold text-[#134074]">
-            {voucherTypeLabel.slice(0, 1)}
-          </Text>
-        )}
+        <TransactionIcon transaction={transaction} />
       </View>
 
       <View className="ml-3 min-w-0 flex-1">

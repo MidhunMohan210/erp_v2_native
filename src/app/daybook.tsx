@@ -86,18 +86,18 @@ type PendingVoucherStyle = {
 
 const voucherBadgeStyles: Record<VoucherType, VoucherBadgeStyle> = {
   saleOrder: {
-    backgroundClass: "bg-indigo-50",
-    iconColor: "#4f46e5",
+    backgroundClass: "bg-[#EAF2F8]",
+    iconColor: "#134074",
     textClass: "text-indigo-700",
   },
   sale: {
-    backgroundClass: "bg-emerald-50",
-    iconColor: "#047857",
+    backgroundClass: "bg-[#EAF2F8]",
+    iconColor: "#134074",
     textClass: "text-emerald-700",
   },
   receipt: {
-    backgroundClass: "bg-amber-50",
-    iconColor: "#b45309",
+    backgroundClass: "bg-[#EAF2F8]",
+    iconColor: "#134074",
     textClass: "text-amber-700",
   },
 };
@@ -107,20 +107,20 @@ const pendingVoucherStyles: Record<
   PendingVoucherStyle
 > = {
   receipt: {
-    backgroundClass: "bg-amber-50",
-    iconColor: "#b45309",
+    backgroundClass: "bg-[#EAF2F8]",
+    iconColor: "#134074",
   },
   sale: {
-    backgroundClass: "bg-emerald-50",
-    iconColor: "#047857",
+    backgroundClass: "bg-[#EAF2F8]",
+    iconColor: "#134074",
   },
   van_sale: {
-    backgroundClass: "bg-teal-50",
-    iconColor: "#0f766e",
+    backgroundClass: "bg-[#EAF2F8]",
+    iconColor: "#134074",
   },
   sale_order: {
-    backgroundClass: "bg-indigo-50",
-    iconColor: "#4f46e5",
+    backgroundClass: "bg-[#EAF2F8]",
+    iconColor: "#134074",
   },
 };
 
