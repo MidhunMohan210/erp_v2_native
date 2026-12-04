@@ -10,11 +10,11 @@ import { useVoucherListQuery } from "@/hooks/queries/voucherQueries";
 import { useOfflineSaleOrderListQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { useAppSelector } from "@/store/hooks";
 import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
-import type { VoucherType } from "@/types/voucher";
+import type { SaleMode, VoucherSeriesType, VoucherType } from "@/types/voucher";
 import { getTodayDateString, getVoucherTypeLabel } from "@/utils/voucher";
 
 export default function VoucherListScreen() {
-  const params = useLocalSearchParams<{ voucherType?: string }>();
+  const params = useLocalSearchParams<{ voucherType?: VoucherSeriesType }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const selectedCompany = useAppSelector((state) => state.company.selectedCompany);
@@ -25,9 +25,20 @@ export default function VoucherListScreen() {
   const masterMode = getSaleOrderMasterMode(appMode, userId, selectedCompany?._id ?? "", isOfflineSession);
   const isOffline = masterMode === "offline";
 
-  // console.log(params.voucherType);
-  
-  const voucherType = (params.voucherType === "receipt" ? "receipt" : "saleOrder") as VoucherType;
+  const listVoucherType = params.voucherType === "vanSale"
+    ? "vanSale"
+    : params.voucherType === "sale"
+      ? "sale"
+      : params.voucherType === "receipt"
+        ? "receipt"
+        : "saleOrder";
+  const voucherType = (listVoucherType === "vanSale" ? "sale" : listVoucherType) as VoucherType;
+  const saleType: SaleMode | undefined = listVoucherType === "vanSale"
+    ? "van_sale"
+    : listVoucherType === "sale"
+      ? "sale"
+      : undefined;
+  const voucherLabel = getVoucherTypeLabel(listVoucherType);
   const [date, setDate] = useState(getTodayDateString());
 
   const voucherQuery = useVoucherListQuery(
@@ -35,6 +46,7 @@ export default function VoucherListScreen() {
     voucherType,
     date,
     masterMode === "online" && Boolean(selectedCompany?._id),
+    saleType,
   );
   const offlineQuery = useOfflineSaleOrderListQuery(
     userId, selectedCompany?._id ?? "", date,
@@ -55,12 +67,20 @@ export default function VoucherListScreen() {
   return (
     <View className="flex-1 bg-white">
       <ScreenHeader
-        title={`${getVoucherTypeLabel(voucherType)} List`}
+        title={`${voucherLabel} List`}
         menuItems={[
           {
-            label: voucherType === "saleOrder" ? "Create sale order" : "Create receipt",
+            label: voucherType === "saleOrder" ? "Create sale order" : voucherType === "receipt" ? "Create receipt" : "Create sale",
             onPress: () =>
-              router.push(voucherType === "saleOrder" ? "/sale-order-create" : "/receipt-create"),
+              router.push(
+                voucherType === "saleOrder"
+                  ? "/sale-order-create"
+                  : voucherType === "receipt"
+                    ? "/receipt-create"
+                    : listVoucherType === "vanSale"
+                      ? { pathname: "/sale-create", params: { saleMode: "van_sale" } }
+                      : "/sale-create",
+              ),
           },
         ]}
       />
@@ -114,13 +134,13 @@ export default function VoucherListScreen() {
               title="No vouchers found"
               description={isOffline && voucherType !== "saleOrder"
                 ? "Offline receipt listing is not available yet."
-                : `No ${getVoucherTypeLabel(voucherType).toLowerCase()} entries were found for ${date}.`}
+                : `No ${voucherLabel.toLowerCase()} entries were found for ${date}.`}
             />
           ) : (
             vouchers.map((item) => (
               <Pressable
                 key={item._id}
-                accessibilityRole={voucherType === "saleOrder" ? "button" : undefined}
+                accessibilityRole={voucherType === "saleOrder" || voucherType === "sale" ? "button" : undefined}
                 onPress={
                   voucherType === "saleOrder"
                     ? () =>
@@ -128,6 +148,9 @@ export default function VoucherListScreen() {
                           pathname: "/sale-order-detail",
                           params: item.is_offline_local ? { id: item._id, local: "1" } : { id: item._id },
                         })
+                    : voucherType === "sale"
+                      ? () =>
+                          router.push({ pathname: "/sale-detail", params: { id: item._id } })
                     : undefined
                 }
               >

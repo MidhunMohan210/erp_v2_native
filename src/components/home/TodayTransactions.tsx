@@ -7,20 +7,26 @@ import {
   Text,
   View,
 } from "react-native";
-import { FileText } from "lucide-react-native";
+import { FileText, Truck } from "lucide-react-native";
 
 import { useOfflineSaleOrderListQuery } from "@/hooks/queries/offlineSaleOrderQueries";
 import { useTodayTransactionsQuery } from "@/hooks/queries/voucherQueries";
 import { useAppSelector } from "@/store/hooks";
 import type { VoucherListItem, VoucherType } from "@/types/voucher";
-import { getTodayDateString, getVoucherTypeLabel } from "@/utils/voucher";
+import { getTimelineVoucherLabel, getTodayDateString, getVoucherTypeLabel } from "@/utils/voucher";
 import { getSaleOrderMasterMode } from "@/utils/saleOrderMasterMode";
 
 function formatAmount(amount?: number): string {
   return Number(amount ?? 0).toFixed(2);
 }
 
-function getTransactionTypeLabel(voucherType: string): string {
+function getTransactionTypeLabel(
+  voucherType: string,
+  saleType?: VoucherListItem["sale_type"],
+): string {
+  if (voucherType === "sale" && saleType === "van_sale") {
+    return getTimelineVoucherLabel(voucherType, saleType);
+  }
   if (
     voucherType === "saleOrder" ||
     voucherType === "receipt" ||
@@ -38,7 +44,10 @@ type TransactionRowProps = {
 };
 
 function TransactionRow({ transaction, onPress }: TransactionRowProps) {
-  const voucherTypeLabel = getTransactionTypeLabel(transaction.voucher_type);
+  const voucherTypeLabel = getTransactionTypeLabel(
+    transaction.voucher_type,
+    transaction.sale_type,
+  );
 
   return (
     <Pressable
@@ -50,9 +59,13 @@ function TransactionRow({ transaction, onPress }: TransactionRowProps) {
       className="flex-row items-center rounded-2xl bg-white px-4 py-3.5"
     >
       <View className="h-10 w-10 items-center justify-center rounded-xl bg-[#EAF2F8]">
-        <Text className="text-[12px] font-extrabold text-[#134074]">
-          {voucherTypeLabel.slice(0, 1)}
-        </Text>
+        {transaction.voucher_type === "sale" && transaction.sale_type === "van_sale" ? (
+          <Truck color="#134074" size={19} strokeWidth={2.3} />
+        ) : (
+          <Text className="text-[12px] font-extrabold text-[#134074]">
+            {voucherTypeLabel.slice(0, 1)}
+          </Text>
+        )}
       </View>
 
       <View className="ml-3 min-w-0 flex-1">

@@ -4,7 +4,11 @@ import { Check, SlidersHorizontal, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { TransactionDateSelector } from "@/components/voucher-create/TransactionDateSelector";
-import type { DaybookFilters, VoucherType } from "@/types/voucher";
+import type {
+  DaybookFilters,
+  DaybookVoucherType,
+  VoucherSeriesType,
+} from "@/types/voucher";
 import {
   DAYBOOK_VOUCHER_TYPES,
   formatVoucherDate,
@@ -25,9 +29,9 @@ type DatePreset = {
   to: string;
 };
 
-const voucherTypeOptions: { label: string; value: VoucherType }[] =
+const voucherTypeOptions: { label: string; value: DaybookVoucherType }[] =
   DAYBOOK_VOUCHER_TYPES.map((value) => ({
-    label: getVoucherTypeLabel(value),
+    label: getVoucherTypeLabel(value as VoucherSeriesType),
     value,
   }));
 
@@ -122,7 +126,7 @@ export function DaybookFilterSheet({
     }
   }, [value, visible]);
 
-  const toggleVoucherType = (voucherType: VoucherType) => {
+  const toggleVoucherType = (voucherType: DaybookVoucherType) => {
     setDraft((current) => ({
       ...current,
       voucherTypes: current.voucherTypes.includes(voucherType)

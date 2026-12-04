@@ -13,6 +13,7 @@ import productsIcon from "../../../assets/home/product4.png";
 import daybookIcon from "../../../assets/home/daybook3.png";
 import cashIcon from "../../../assets/home/cashorbank2.png";
 import outstandingIcon from "../../../assets/home/outstanding2.png";
+import vanSaleIcon from "../../../assets/home/vanSale.png";
 import {
   getVanSaleEntryState,
   useVanAllocationQuery,
@@ -59,6 +60,12 @@ const quickActions: QuickAction[] = [
     icon: cashIcon,
     iconBackgroundColor: "#D1FAE5",
     to: "/cash-bank",
+  },
+  {
+    label: "Van Sale",
+    icon: vanSaleIcon,
+    iconBackgroundColor: "#CCFBF1",
+    saleMode: "van_sale",
   },
  
 ];

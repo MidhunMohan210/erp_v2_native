@@ -4,7 +4,13 @@ import { QUERY_KEYS } from "@/constants/queryKeys";
 import { getOfflineSaleOrderSeries } from "@/offline/voucherSeries/offlineVoucherSeriesList.service";
 import { voucherSeriesService } from "@/services/voucherSeries.service";
 import { voucherService } from "@/services/voucher.service";
-import type { DaybookFilters, VoucherSeriesType, VoucherType } from "@/types/voucher";
+import type {
+  DaybookFilters,
+  DaybookVoucherType,
+  SaleMode,
+  VoucherSeriesType,
+  VoucherType,
+} from "@/types/voucher";
 import { DAYBOOK_VOUCHER_TYPES } from "@/utils/voucher";
 
 function getLocalDateString(): string {
@@ -43,11 +49,17 @@ export function useOfflineSaleOrderSeriesQuery(
 }
 
 export const voucherListQueryKeys = {
-  list: (cmpId: string, voucherType: VoucherType, date: string) => [
+  list: (
+    cmpId: string,
+    voucherType: VoucherType,
+    date: string,
+    saleType?: SaleMode,
+  ) => [
     ...QUERY_KEYS.vouchers,
     cmpId,
     voucherType,
     date,
+    saleType ?? "all",
   ],
 };
 
@@ -62,14 +74,31 @@ export const voucherTotalsSummaryQueryKeys = {
 };
 
 export const daybookQueryKeys = {
-  list: (cmpId: string, filters: DaybookFilters) => [
+  list: (cmpId: string, filters: DaybookFilters, saleType?: SaleMode) => [
     "daybook",
     cmpId,
     filters.from,
     filters.to,
     filters.voucherTypes.join(",") || "all",
+    saleType ?? "all",
   ],
 };
+
+function getDaybookSaleType(voucherTypes: DaybookVoucherType[]): SaleMode | undefined {
+  const hasSale = voucherTypes.includes("sale");
+  const hasVanSale = voucherTypes.includes("vanSale");
+  if (hasSale && !hasVanSale) return "sale";
+  if (hasVanSale && !hasSale) return "van_sale";
+  return undefined;
+}
+
+function getDaybookVoucherType(voucherTypes: DaybookVoucherType[]): string {
+  const types = voucherTypes
+    .filter((voucherType) => voucherType !== "all")
+    .map((voucherType) => (voucherType === "vanSale" ? "sale" : voucherType));
+
+  return Array.from(new Set(types)).join(",");
+}
 
 // Today's Transactions has its own cache policy: it is refreshed after a
 // successful voucher mutation, not each time the dashboard remounts.
@@ -122,14 +151,16 @@ export function useVoucherListQuery(
   voucherType: VoucherType,
   date: string,
   enabled = true,
+  saleType?: SaleMode,
 ) {
   return useQuery({
-    queryKey: voucherListQueryKeys.list(cmpId, voucherType, date),
+    queryKey: voucherListQueryKeys.list(cmpId, voucherType, date, saleType),
     queryFn: () =>
       voucherService.getVoucherList({
         cmpId,
         voucherType,
         date,
+        saleType,
       }),
     enabled: Boolean(cmpId) && Boolean(date) && enabled,
     staleTime: 30_000,
@@ -148,11 +179,12 @@ export function useDaybookQuery(
     filters.voucherTypes.length === 0 || hasEveryVoucherType
       // Send the explicit values so the existing timeline API includes Sale
       // without depending on its legacy server-side meaning of "all".
-      ? DAYBOOK_VOUCHER_TYPES.join(",")
-      : filters.voucherTypes.join(",");
+      ? getDaybookVoucherType(DAYBOOK_VOUCHER_TYPES)
+      : getDaybookVoucherType(filters.voucherTypes);
+  const saleType = getDaybookSaleType(filters.voucherTypes);
 
   return useInfiniteQuery({
-    queryKey: daybookQueryKeys.list(cmpId, filters),
+    queryKey: daybookQueryKeys.list(cmpId, filters, saleType),
     initialPageParam: 1,
     queryFn: ({ pageParam }) =>
       voucherService.getDaybook({
@@ -160,6 +192,7 @@ export function useDaybookQuery(
         from: filters.from,
         to: filters.to,
         voucherType,
+        saleType,
         page: pageParam,
       }),
     getNextPageParam: (lastPage) =>
@@ -171,7 +204,7 @@ export function useDaybookQuery(
 
 export function useTodayTransactionsQuery(cmpId: string, enabled = true) {
   const today = getLocalDateString();
-  const voucherType = DAYBOOK_VOUCHER_TYPES.join(",");
+  const voucherType = getDaybookVoucherType(DAYBOOK_VOUCHER_TYPES);
 
   return useInfiniteQuery({
     queryKey: todayTransactionsQueryKeys.list(cmpId, today),

@@ -20,16 +20,22 @@ type UseInfiniteProductListQueryParams = {
   subcategory?: string;
   forSale?: boolean;
   saleMode?: SaleMode;
+  saleId?: string;
   enabled?: boolean;
 };
 
 export const productQueryKeys = {
-  detail: (productId: string, cmp_id = "", saleMode: SaleMode = "sale") => [
+  detail: (
+    productId: string,
+    cmp_id = "",
+    saleMode: SaleMode = "sale",
+    saleId = "",
+  ) => [
     ...QUERY_KEYS.products,
     "detail",
     productId,
     cmp_id,
-    ...(saleMode === "van_sale" ? [saleMode] : []),
+    ...(saleMode === "van_sale" ? [saleMode, ...(saleId ? [saleId] : [])] : []),
   ],
   priceLevels: (cmp_id: string) => ["price-levels", cmp_id],
   brands: (cmp_id: string) => [...QUERY_KEYS.products, "brands", cmp_id],
@@ -49,6 +55,7 @@ export const productQueryKeys = {
     subcategory = "",
     forSale = false,
     saleMode: SaleMode = "sale",
+    saleId = "",
   ) => [
     ...QUERY_KEYS.products,
     "infinite-list",
@@ -61,7 +68,9 @@ export const productQueryKeys = {
       subcategory,
       forSale,
       view: "summary",
-      ...(saleMode === "van_sale" ? { saleMode } : {}),
+      ...(saleMode === "van_sale"
+        ? { saleMode, ...(saleId ? { saleId } : {}) }
+        : {}),
     },
   ],
   vanSaleLists: (cmp_id: string) => [
@@ -173,11 +182,17 @@ export function useProductDetailQuery(
   productId: string,
   cmp_id: string,
   saleMode: SaleMode = "sale",
+  saleId = "",
 ) {
   return useQuery({
-    queryKey: productQueryKeys.detail(productId, cmp_id, saleMode),
+    queryKey: productQueryKeys.detail(productId, cmp_id, saleMode, saleId),
     queryFn: ({ signal }) =>
-      productService.getProductById(productId, { cmp_id, signal, saleMode }),
+      productService.getProductById(productId, {
+        cmp_id,
+        signal,
+        saleMode,
+        saleId,
+      }),
     enabled: Boolean(productId) && Boolean(cmp_id),
   });
 }
@@ -239,6 +254,7 @@ export function useInfiniteProductListQuery({
   subcategory = "",
   forSale = false,
   saleMode = "sale",
+  saleId = "",
   enabled = true,
 }: UseInfiniteProductListQueryParams) {
   return useInfiniteQuery({
@@ -251,6 +267,7 @@ export function useInfiniteProductListQuery({
       subcategory,
       forSale,
       saleMode,
+      saleId,
     ),
     queryFn: ({ pageParam = 1, signal }) =>
       productService.getProducts({
@@ -263,6 +280,7 @@ export function useInfiniteProductListQuery({
         subcategory,
         forSale,
         saleMode,
+        saleId,
         signal,
       }),
     initialPageParam: 1,

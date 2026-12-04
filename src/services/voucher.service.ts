@@ -1,6 +1,7 @@
 import api from "@/services/api";
 import type {
   DaybookVoucherType,
+  SaleMode,
   VoucherListResponse,
   VoucherTotalsSummary,
   VoucherType,
@@ -9,6 +10,7 @@ import type {
 type GetVoucherListParams = {
   cmpId: string;
   voucherType: VoucherType;
+  saleType?: SaleMode;
   date: string;
   page?: number;
   limit?: number;
@@ -19,6 +21,7 @@ type GetDaybookParams = {
   from: string;
   to: string;
   voucherType: DaybookVoucherType | string;
+  saleType?: SaleMode;
   page?: number;
   limit?: number;
 };
@@ -46,6 +49,7 @@ export const voucherService = {
   async getVoucherList({
     cmpId,
     voucherType,
+    saleType,
     date,
     page = 1,
     limit = 50,
@@ -57,6 +61,7 @@ export const voucherService = {
       params: {
         cmpId,
         voucherType,
+        ...(saleType ? { sale_type: saleType } : {}),
         from: date,
         to: date,
         page,
@@ -79,6 +84,7 @@ export const voucherService = {
     from,
     to,
     voucherType,
+    saleType,
     page = 1,
     limit = 20,
   }: GetDaybookParams): Promise<VoucherListResponse> {
@@ -91,6 +97,7 @@ export const voucherService = {
         from,
         to,
         voucherType,
+        ...(saleType ? { sale_type: saleType } : {}),
         page,
         limit,
       },

@@ -20,6 +20,7 @@ type GetProductsParams = {
   subcategory?: string;
   forSale?: boolean;
   saleMode?: SaleMode;
+  saleId?: string;
   signal?: AbortSignal;
 };
 
@@ -161,6 +162,7 @@ export const productService = {
     subcategory = "",
     forSale = false,
     saleMode = "sale",
+    saleId = "",
     signal,
   }: GetProductsParams): Promise<ProductListResponse> => {
     const response = await api.get<ProductListResponse>("/api/product", {
@@ -178,6 +180,7 @@ export const productService = {
         ...(forSale ? { for_sale: true } : {}),
         // Normal Sale requests deliberately retain their established API shape.
         ...(saleMode === "van_sale" ? { sale_type: "van_sale" } : {}),
+        ...(saleMode === "van_sale" && saleId ? { sale_id: saleId } : {}),
       },
       signal,
     });
@@ -229,9 +232,14 @@ export const productService = {
 
   getProductById: async (
     productId: string,
-    options?: { signal?: AbortSignal; cmp_id?: string; saleMode?: SaleMode },
+    options?: {
+      signal?: AbortSignal;
+      cmp_id?: string;
+      saleMode?: SaleMode;
+      saleId?: string;
+    },
   ): Promise<Product> => {
-    const { signal, cmp_id, saleMode = "sale" } = options ?? {};
+    const { signal, cmp_id, saleMode = "sale", saleId = "" } = options ?? {};
     const response = await api.get<ProductDetailResponse>(
       `/api/product/${productId}`,
       {
@@ -241,6 +249,7 @@ export const productService = {
               params: {
                 cmp_id,
                 ...(saleMode === "van_sale" ? { sale_type: "van_sale" } : {}),
+                ...(saleMode === "van_sale" && saleId ? { sale_id: saleId } : {}),
               },
             }
           : {}),

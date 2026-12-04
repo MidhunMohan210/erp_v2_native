@@ -50,6 +50,7 @@ import { getProductId, getProductPriceLevelRate } from "@/utils/saleOrder";
 import {
   calculateSaleItems,
   createSaleItem,
+  getEditableRemainingStock,
   getGodownSnapshot,
   getRemainingStock,
   getStockRowId,
@@ -85,6 +86,9 @@ type Props = {
   // Van Sale is locked to this Godown. Normal Sales leave it empty and can
   // select from every product stock row as before.
   documentGodownId?: string | null;
+  // A persisted Van Sale uses its original Godown even if the user's current
+  // Van allocation changes later. New Van Sales intentionally leave this out.
+  saleId?: string;
 };
 
 type ResolvedPricing = {
@@ -237,6 +241,7 @@ export function SaleProductSelectionModal({
   preserveBilledQtyOnActualChange = false,
   saleMode = "sale",
   documentGodownId = null,
+  saleId = "",
 }: Props) {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -291,6 +296,7 @@ export function SaleProductSelectionModal({
     typeof setTimeout
   > | null>(null);
   const wasVisibleRef = useRef(false);
+  const originalItemsRef = useRef<SaleItem[]>([]);
   const debouncedSearch = useDebouncedValue(search.trim(), 500);
 
   useEffect(() => {
@@ -301,7 +307,9 @@ export function SaleProductSelectionModal({
     if (wasVisibleRef.current) return;
 
     wasVisibleRef.current = true;
-    setStagedItems(items.map((item) => ({ ...item })));
+    const openingItems = items.map((item) => ({ ...item }));
+    originalItemsRef.current = openingItems;
+    setStagedItems(openingItems);
     setDraftPriceLevel(selectedPriceLevel);
     setSelectedProduct(null);
     setAllocationQuantities({});
@@ -343,6 +351,7 @@ export function SaleProductSelectionModal({
     subcategory: filters.subcategoryId,
     forSale: true,
     saleMode,
+    saleId,
     enabled: visible && Boolean(companyId) && Boolean(partyId),
   });
   const priceLevelsQuery = usePriceLevelListQuery(companyId, visible);
@@ -455,12 +464,13 @@ export function SaleProductSelectionModal({
     try {
       setLoadingProductId(productId);
       const fullProduct = await queryClient.fetchQuery({
-        queryKey: productQueryKeys.detail(productId, companyId, saleMode),
+        queryKey: productQueryKeys.detail(productId, companyId, saleMode, saleId),
         queryFn: ({ signal }) =>
           productService.getProductById(productId, {
             signal,
             cmp_id: companyId,
             saleMode,
+            saleId,
           }),
         staleTime: 30_000,
       });
@@ -501,12 +511,13 @@ export function SaleProductSelectionModal({
     try {
       setLoadingProductId(productId);
       const fullProduct = await queryClient.fetchQuery({
-        queryKey: productQueryKeys.detail(productId, companyId, saleMode),
+        queryKey: productQueryKeys.detail(productId, companyId, saleMode, saleId),
         queryFn: ({ signal }) =>
           productService.getProductById(productId, {
             signal,
             cmp_id: companyId,
             saleMode,
+            saleId,
           }),
         staleTime: 30_000,
       });
@@ -1144,7 +1155,13 @@ export function SaleProductSelectionModal({
               renderItem={({ item }) => {
                 const rowId = getStockRowId(item);
                 const quantity = allocationQuantities[rowId] ?? 0;
-                const remaining = getRemainingStock(item, stagedItems);
+                const remaining = saleId
+                  ? getEditableRemainingStock(
+                      item,
+                      originalItemsRef.current,
+                      stagedItems,
+                    )
+                  : getRemainingStock(item, stagedItems);
                 const godown = getGodownSnapshot(item);
                 const pendingEdit = pendingAllocationEdits[rowId];
                 const billedQuantity = pendingEdit?.billedQty ?? quantity;

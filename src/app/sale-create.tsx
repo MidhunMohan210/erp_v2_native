@@ -128,10 +128,8 @@ function isSalePartyAllocationConflict(error: unknown): boolean {
 
 export default function SaleCreateScreen() {
   const params = useLocalSearchParams<{ id?: string; saleMode?: string }>();
-  // Van editing is intentionally not part of this batch. A detail route with
-  // an ID always remains the existing normal Sale edit flow.
   const saleMode: SaleMode =
-    params.saleMode === "van_sale" && !params.id ? "van_sale" : "sale";
+    params.saleMode === "van_sale" ? "van_sale" : "sale";
 
   return <SaleCreateForm saleMode={saleMode} />;
 }
@@ -161,7 +159,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
   const saleId = params.id ?? "";
   // Passing an ID is enough to opt in, which also makes a manually opened
   // edit URL safe if its `mode` parameter was omitted.
-  const isEditMode = !isVanSale && (params.mode === "edit" || Boolean(saleId));
+  const isEditMode = params.mode === "edit" || Boolean(saleId);
   const frozenPayload = saleDraft.submittedPayload;
   const isDraftLocked = !isEditMode && frozenPayload !== null;
   const [isSeriesModalOpen, setIsSeriesModalOpen] = useState(false);
@@ -182,7 +180,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
   const vanAllocationQuery = useVanAllocationQuery(
     userId,
     companyId,
-    isVanSale && !isOffline,
+    isVanSale && !isEditMode && !isOffline,
   );
   const vanGodownsQuery = useGodownListQuery(
     companyId,
@@ -286,6 +284,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
 
   useEffect(() => {
     if (
+      isEditMode ||
       !isVanSale ||
       !companyId ||
       !allocatedVanGodownId ||
@@ -324,6 +323,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
     dispatch,
     frozenPayload,
     isVanSale,
+    isEditMode,
     saleDraft.documentGodownId,
     vanAllocationQuery.isSuccess,
   ]);
@@ -338,8 +338,13 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
       dispatch(discardSaleEditDraft(saleId));
       return;
     }
-    dispatch(loadSaleForEdit({ companyId, sale: saleQuery.data }));
-  }, [companyId, dispatch, isEditMode, saleId, saleQuery.data, saleQuery.isFetching]);
+    dispatch(
+      loadSaleForEdit({
+        saleMode,
+        value: { companyId, sale: saleQuery.data },
+      }),
+    );
+  }, [companyId, dispatch, isEditMode, saleId, saleMode, saleQuery.data, saleQuery.isFetching]);
 
   useEffect(() => {
     if (isEditMode) return;
@@ -680,11 +685,11 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
       ]);
       toast.success(
         updatedSale?.voucher_number
-          ? `Sale ${updatedSale.voucher_number} updated`
-          : "Sale updated",
+          ? `${isVanSale ? "Van Sale" : "Sale"} ${updatedSale.voucher_number} updated`
+          : `${isVanSale ? "Van Sale" : "Sale"} updated`,
       );
       didSuccessfullyUpdateRef.current = true;
-      dispatch(resetSaleDraft());
+      dispatch(resetSaleDraft(saleMode));
       router.replace({ pathname: "/sale-detail", params: { id: saleId } });
     } catch (error) {
       // Keep the loaded edit draft intact so backend errors can be corrected.
@@ -732,7 +737,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
     );
   }
 
-  if (isVanSale && (vanAllocationQuery.isLoading || vanGodownsQuery.isLoading)) {
+  if (isVanSale && !isEditMode && (vanAllocationQuery.isLoading || vanGodownsQuery.isLoading)) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Van Sale" showBack />
@@ -741,7 +746,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
     );
   }
 
-  if (isVanSale && (!vanAllocationQuery.isSuccess || !allocatedVanGodownId)) {
+  if (isVanSale && !isEditMode && (!vanAllocationQuery.isSuccess || !allocatedVanGodownId)) {
     return (
       <View className="flex-1 bg-white">
         <ScreenHeader title="Van Sale" showBack />
@@ -758,6 +763,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
 
   if (
     isVanSale &&
+    !isEditMode &&
     !frozenPayload &&
     saleDraft.documentGodownId !== allocatedVanGodownId
   ) {
@@ -861,7 +867,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
   return (
     <View className="flex-1 bg-slate-50">
       <ScreenHeader
-        title={isEditMode ? "Edit Sale" : isVanSale ? "Create Van Sale" : "Create Sale"}
+        title={isEditMode ? `Edit ${isVanSale ? "Van Sale" : "Sale"}` : isVanSale ? "Create Van Sale" : "Create Sale"}
         onBack={isEditMode ? handleScreenBack : undefined}
       />
 
@@ -880,7 +886,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
           title={isVanSale ? "Van Sale" : "Sale"}
           description={
             isEditMode
-              ? "Update the Sale details. Voucher identity cannot change."
+              ? `Update the ${isVanSale ? "Van Sale" : "Sale"} details. Voucher identity cannot change.`
               : isVanSale
                 ? "Choose the transaction date and Van Sale voucher number."
                 : "Choose the transaction date and voucher number."
@@ -920,10 +926,12 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
         {isVanSale ? (
           <View className="mt-4 rounded-2xl bg-[#EAF2F8] px-4 py-3.5">
             <Text className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Assigned Van Godown
+              Van Godown
             </Text>
             <Text className="mt-1 text-[15px] font-bold text-[#134074]">
-              {allocatedVanGodownName || `Godown ${allocatedVanGodownId}`}
+              {isEditMode
+                ? saleQuery.data?.godown_name || `Godown ${saleDraft.documentGodownId}`
+                : allocatedVanGodownName || `Godown ${allocatedVanGodownId}`}
             </Text>
           </View>
         ) : null}
@@ -993,7 +1001,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
       </KeyboardAvoidingView>
 
       <VoucherSubmitFooter
-        actionLabel={isEditMode ? "Update Sale" : frozenPayload ? `Retry ${isVanSale ? "Van Sale" : "Sale"}` : `Create ${isVanSale ? "Van Sale" : "Sale"}`}
+        actionLabel={isEditMode ? `Update ${isVanSale ? "Van Sale" : "Sale"}` : frozenPayload ? `Retry ${isVanSale ? "Van Sale" : "Sale"}` : `Create ${isVanSale ? "Van Sale" : "Sale"}`}
         pendingLabel={isEditMode ? "Updating..." : "Creating..."}
         summaryLabel="Final amount"
         summaryValue={saleDraft.additionalChargeTotals.finalAmount.toFixed(2)}
@@ -1045,6 +1053,7 @@ function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
         selectedPriceLevel={saleDraft.selectedPriceLevel}
         saleMode={saleMode}
         documentGodownId={saleDraft.documentGodownId}
+        saleId={isVanSale && isEditMode ? saleId : ""}
         onClose={() => setIsProductModalOpen(false)}
         onPriceLevelChange={(priceLevel) => {
           // This changes only the Sale header choice. Carted rows keep their

@@ -1,5 +1,9 @@
 export type VoucherType = "saleOrder" | "receipt" | "sale";
 
+// Sale and Van Sale share the backend `voucher_type: sale` but have different
+// stock and voucher-series rules.
+export type SaleMode = "sale" | "van_sale";
+
 // Voucher Series has a separate Van Sale series even though both subtypes use
 // the Sale voucher model after creation.
 export type VoucherSeriesType = VoucherType | "vanSale";
@@ -33,6 +37,8 @@ export type VoucherSeriesResponse = {
 export type VoucherListItem = {
   _id: string;
   voucher_type: string;
+  // The timeline API returns this only for Sale vouchers.
+  sale_type?: SaleMode;
   date?: string;
   voucher_number?: string;
   party_name?: string | null;
@@ -63,12 +69,12 @@ export type VoucherTotalsSummary = {
   };
 };
 
-export type DaybookVoucherType = VoucherType | "all";
+export type DaybookVoucherType = VoucherType | "vanSale" | "all";
 
 export type DaybookFilters = {
   from: string;
   to: string;
-  voucherTypes: VoucherType[];
+  voucherTypes: DaybookVoucherType[];
 };
 
 export type VoucherSeriesPayload = {

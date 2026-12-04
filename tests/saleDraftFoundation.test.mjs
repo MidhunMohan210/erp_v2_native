@@ -93,6 +93,38 @@ test("Sale and Van Sale draft actions are isolated", () => {
   assert.equal(state.sale.documentGodownId, null);
 });
 
+test("loading a Van Sale edit targets only the Van Sale draft slot", () => {
+  let state = saleDraft.default(undefined, { type: "init" });
+  const vanSale = {
+    _id: "van-sale-a",
+    sale_type: "van_sale",
+    godown_id: "van-godown-a",
+    date: "2026-12-04T00:00:00.000Z",
+    series_id: "series-a",
+    series_name: "Van Series",
+    party_id: "party-a",
+    party_snapshot: { name: "Customer" },
+    despatch_details: {},
+    items: [],
+    additional_charges: [],
+    tax_type: "igst",
+    totals: {},
+  };
+
+  state = saleDraft.default(
+    state,
+    saleDraft.loadSaleForEdit({
+      saleMode: "van_sale",
+      value: { companyId: "company-a", sale: vanSale },
+    }),
+  );
+
+  assert.equal(state.vanSale.editingSaleId, "van-sale-a");
+  assert.equal(state.vanSale.documentGodownId, "van-godown-a");
+  assert.equal(state.vanSale.saleType, "van_sale");
+  assert.equal(state.sale.editingSaleId, null);
+});
+
 test("resetting one draft preserves the other, while context reset clears both", () => {
   let state = saleDraft.default(undefined, { type: "init" });
   state = saleDraft.default(

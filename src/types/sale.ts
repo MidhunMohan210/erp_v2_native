@@ -9,11 +9,11 @@ import type {
   SaleOrderItem,
   SaleOrderItemTotals,
 } from "@/types/saleOrder";
-import type { SaleTaxType, TallyRef, VoucherSeriesItem } from "@/types/voucher";
+import type { SaleMode, SaleTaxType, TallyRef, VoucherSeriesItem } from "@/types/voucher";
 import type { CreateSalePayload } from "@/services/sale.service";
 
 // Sale vouchers share one model, but Van Sales are restricted to one Godown.
-export type SaleMode = "sale" | "van_sale";
+export type { SaleMode } from "@/types/voucher";
 
 // Sale lines extend the existing calculation shape with the inventory snapshot
 // required by the Sale model. `id` is a unique draft-line ID; `itemId` is the
@@ -78,6 +78,8 @@ export type SaleDetail = Omit<
   voucher_type: "sale";
   sale_type: SaleMode;
   godown_id: string | null;
+  // The detail API resolves this from the persisted Van Sale Godown.
+  godown_name?: string | null;
   status: "active" | "cancelled";
   tally_ref?: TallyRef | null;
   mailing_name?: string | null;

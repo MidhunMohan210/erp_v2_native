@@ -63,11 +63,23 @@ test("Van Sale creation reuses the Sale form with a current allocation", () => {
   assert.match(saleCreate, /Van Sale is available online only/);
 });
 
-test("Van Sale product selection is mode-scoped and keeps only assigned Godown rows", () => {
+test("Van Sale edit keeps its route mode and original persisted Godown", () => {
+  assert.match(saleCreate, /params\.saleMode === "van_sale"/);
+  assert.match(saleCreate, /const isEditMode = params\.mode === "edit" \|\| Boolean\(saleId\)/);
+  assert.match(saleCreate, /isVanSale && !isEditMode && !isOffline/);
+  assert.match(saleCreate, /saleQuery\.data\?\.godown_name/);
+  assert.match(saleCreate, /loadSaleForEdit\(\{[\s\S]*saleMode,[\s\S]*value: \{ companyId, sale: saleQuery\.data \}/);
+  assert.match(saleCreate, /resetSaleDraft\(saleMode\)/);
+});
+
+test("Van Sale edit product selection scopes requests and stock rows to the persisted Sale", () => {
   assert.match(productModal, /saleMode = "sale"/);
   assert.match(productModal, /saleMode,/);
   assert.match(productModal, /documentGodownId/);
-  assert.match(productModal, /productQueryKeys\.detail\(productId, companyId, saleMode\)/);
+  assert.match(productModal, /saleId = ""/);
+  assert.match(productModal, /saleId,/);
+  assert.match(productModal, /productQueryKeys\.detail\(productId, companyId, saleMode, saleId\)/);
   assert.match(productModal, /godownId === documentGodownId/);
+  assert.match(productModal, /getEditableRemainingStock\(/);
   assert.match(productModal, /for \(const row of getProductStockRows\(selectedProduct\)\)/);
 });

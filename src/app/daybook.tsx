@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
+  Truck,
   Plus,
   X,
 } from "lucide-react-native";
@@ -58,6 +59,7 @@ import { resetVoucherDraft } from "@/store/voucherDraftSlice";
 import { AppText } from "@/components/ui/AppText";
 import type {
   DaybookFilters,
+  DaybookVoucherType,
   VoucherListItem,
   VoucherType,
 } from "@/types/voucher";
@@ -65,6 +67,7 @@ import type { PendingSubmission } from "@/services/pendingSubmissions/pendingSub
 import {
   DAYBOOK_VOUCHER_TYPES,
   getTodayDateString,
+  getTimelineVoucherLabel,
   getVoucherTypeLabel,
 } from "@/utils/voucher";
 
@@ -157,12 +160,14 @@ function formatDisplayDate(value?: string) {
   });
 }
 
-function summarizeVoucherTypes(types: VoucherType[]) {
+function summarizeVoucherTypes(types: DaybookVoucherType[]) {
   const hasEveryVoucherType = DAYBOOK_VOUCHER_TYPES.every((voucherType) =>
     types.includes(voucherType),
   );
   if (types.length === 0 || hasEveryVoucherType) return "All voucher types";
-  return types.map(getVoucherTypeLabel).join(", ");
+  return types
+    .map((type) => getVoucherTypeLabel(type as VoucherType | "vanSale"))
+    .join(", ");
 }
 
 function formatDateRange(from: string, to: string) {
@@ -875,6 +880,10 @@ export default function DaybookScreen() {
           const isCancelled = item.status === "cancelled";
           const isConverted = item.status === "converted";
           const voucherType = item.voucher_type as VoucherType;
+          const voucherLabel = getTimelineVoucherLabel(
+            item.voucher_type,
+            item.sale_type,
+          );
           const tallyStatus =
             voucherType === "sale" || voucherType === "saleOrder" || voucherType === "receipt"
               ? item.tally_status
@@ -883,21 +892,22 @@ export default function DaybookScreen() {
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Open ${getVoucherTypeLabel(voucherType)} ${
+              accessibilityLabel={`Open ${voucherLabel} ${
                 item.voucher_number || "voucher"
               }`}
               onPress={() => openVoucher(item)}
               className="mb-2.5 rounded-2xl border border-slate-100 bg-white px-4 py-3.5 shadow-sm active:opacity-80"
             >
               <View className="flex-row items-center">
-                {/* <View
+                <View
                   className={`h-10 w-10 items-center justify-center rounded-xl ${badgeStyle.backgroundClass}`}
                 >
-                  <VoucherIcon
-                    voucherType={voucherType}
-                    color={badgeStyle.iconColor}
-                  />
-                </View> */}
+                  {item.voucher_type === "sale" && item.sale_type === "van_sale" ? (
+                    <Truck color={badgeStyle.iconColor} size={20} strokeWidth={2.3} />
+                  ) : (
+                    <ShoppingBag color={badgeStyle.iconColor} size={20} strokeWidth={2.3} />
+                  )}
+                </View>
 
                 <View className="ml-3 min-w-0 flex-1">
                   <View className="flex-row items-center">
@@ -927,7 +937,7 @@ export default function DaybookScreen() {
                     <AppText
                       className={`text-[10px] font-extrabold uppercase tracking-[0.5px] ${badgeStyle.textClass}`}
                     >
-                      {getVoucherTypeLabel(voucherType)}
+                      {voucherLabel}
                     </AppText>
                     <View className="mx-2 h-1 w-1 rounded-full bg-slate-300" />
                     <AppText

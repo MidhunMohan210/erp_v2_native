@@ -47,6 +47,24 @@ export function getRemainingStock(
   );
 }
 
+/**
+ * The saved voucher has already reduced the live stock balance. During an
+ * edit, put its original row quantity back before subtracting the staged
+ * quantity so the user can keep or increase an existing allocation.
+ */
+export function getEditableRemainingStock(
+  row: ProductGodownStockRow,
+  originalItems: SaleItem[],
+  stagedItems: SaleItem[],
+): number {
+  const stockRowId = getStockRowId(row);
+  return (
+    Number(row.balance_stock || 0) +
+    getReservedActualQty(originalItems, stockRowId) -
+    getReservedActualQty(stagedItems, stockRowId)
+  );
+}
+
 type CreateSaleItemOptions = {
   rate: number;
   priceSource: SaleOrderPriceSource;

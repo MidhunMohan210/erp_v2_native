@@ -1,10 +1,17 @@
-import type { SaleTaxType, VoucherSeriesType, VoucherType } from "@/types/voucher";
+import type {
+  DaybookVoucherType,
+  SaleMode,
+  SaleTaxType,
+  VoucherSeriesType,
+  VoucherType,
+} from "@/types/voucher";
 
 // Daybook uses these values for its filter and its "all types" request.
 // They match the voucher_type values returned by the backend timeline API.
-export const DAYBOOK_VOUCHER_TYPES: VoucherType[] = [
+export const DAYBOOK_VOUCHER_TYPES: DaybookVoucherType[] = [
   "saleOrder",
   "sale",
+  "vanSale",
   "receipt",
 ];
 
@@ -67,4 +74,15 @@ export function getVoucherTypeLabel(voucherType: VoucherSeriesType): string {
     default:
       return voucherType;
   }
+}
+
+export function getTimelineVoucherLabel(
+  voucherType: string,
+  saleType?: SaleMode,
+): string {
+  if (voucherType === "sale" && saleType === "van_sale") {
+    return "Van Sale";
+  }
+
+  return getVoucherTypeLabel(voucherType as VoucherType);
 }

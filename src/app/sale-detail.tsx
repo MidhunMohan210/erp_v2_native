@@ -175,6 +175,12 @@ export default function SaleDetailScreen() {
   }
 
   const sale = saleQuery.data;
+  const isVanSale = sale.sale_type === "van_sale";
+  // The detail API resolves the persisted document Godown. The item snapshot
+  // is only a fallback for older responses during a staged rollout.
+  const vanGodownName = isVanSale
+    ? sale.godown_name || sale.items[0]?.godown_name || "Unavailable"
+    : null;
 
   const party = sale.party_snapshot;
   const totals = sale.totals;
@@ -223,7 +229,9 @@ export default function SaleDetailScreen() {
     }
     router.push({
       pathname: "/sale-create",
-      params: { id: saleId, mode: "edit" },
+      params: isVanSale
+        ? { id: saleId, mode: "edit", saleMode: "van_sale" }
+        : { id: saleId, mode: "edit" },
     });
   };
   const handleCancelSale = async () => {
@@ -284,7 +292,7 @@ export default function SaleDetailScreen() {
 
   return (
     <View className="flex-1 bg-[#F5F7FB]">
-      <ScreenHeader title="Sale Details" />
+      <ScreenHeader title={isVanSale ? "Van Sale Details" : "Sale Details"} />
       <ScrollView
         className="flex-1"
         contentContainerStyle={{
@@ -295,7 +303,7 @@ export default function SaleDetailScreen() {
         showsVerticalScrollIndicator={false}
       >
         <VoucherDetailHero
-          voucherType="Sale"
+          voucherType={isVanSale ? "Van Sale" : "Sale"}
           voucherNumber={sale.voucher_number}
           status={sale.status}
           statusTone={isCancelled ? "cancelled" : "active"}
@@ -403,6 +411,9 @@ export default function SaleDetailScreen() {
           ) : null}
           {sale.series_name ? (
             <VoucherDetailRow label="Series" value={sale.series_name} />
+          ) : null}
+          {isVanSale ? (
+            <VoucherDetailRow label="Van Godown" value={vanGodownName ?? "Unavailable"} />
           ) : null}
           <VoucherDetailRow
             label="Tally status"
