@@ -1,4 +1,4 @@
-import type { SaleTaxType, VoucherType } from "@/types/voucher";
+import type { SaleTaxType, VoucherSeriesType, VoucherType } from "@/types/voucher";
 
 // Daybook uses these values for its filter and its "all types" request.
 // They match the voucher_type values returned by the backend timeline API.
@@ -53,7 +53,7 @@ export function resolveSaleTaxType(
     : "igst";
 }
 
-export function getVoucherTypeLabel(voucherType: VoucherType): string {
+export function getVoucherTypeLabel(voucherType: VoucherSeriesType): string {
   switch (voucherType) {
     case "saleOrder":
       return "Sale Order";
@@ -61,6 +61,8 @@ export function getVoucherTypeLabel(voucherType: VoucherType): string {
       return "Receipt";
     case "sale":
       return "Sale";
+    case "vanSale":
+      return "Van Sale";
       
     default:
       return voucherType;

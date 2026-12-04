@@ -8,6 +8,7 @@ import type {
   ProductListResponse,
   CreateProductPayload,
 } from "@/types/product";
+import type { SaleMode } from "@/types/sale";
 
 type GetProductsParams = {
   page: number;
@@ -18,6 +19,7 @@ type GetProductsParams = {
   category?: string;
   subcategory?: string;
   forSale?: boolean;
+  saleMode?: SaleMode;
   signal?: AbortSignal;
 };
 
@@ -158,6 +160,7 @@ export const productService = {
     category = "",
     subcategory = "",
     forSale = false,
+    saleMode = "sale",
     signal,
   }: GetProductsParams): Promise<ProductListResponse> => {
     const response = await api.get<ProductListResponse>("/api/product", {
@@ -173,6 +176,8 @@ export const productService = {
         // Only Sale selection asks the backend to exclude products without
         // stock rows. Product Master keeps its unfiltered request.
         ...(forSale ? { for_sale: true } : {}),
+        // Normal Sale requests deliberately retain their established API shape.
+        ...(saleMode === "van_sale" ? { sale_type: "van_sale" } : {}),
       },
       signal,
     });
@@ -224,14 +229,21 @@ export const productService = {
 
   getProductById: async (
     productId: string,
-    options?: { signal?: AbortSignal; cmp_id?: string },
+    options?: { signal?: AbortSignal; cmp_id?: string; saleMode?: SaleMode },
   ): Promise<Product> => {
-    const { signal, cmp_id } = options ?? {};
+    const { signal, cmp_id, saleMode = "sale" } = options ?? {};
     const response = await api.get<ProductDetailResponse>(
       `/api/product/${productId}`,
       {
         signal,
-        ...(cmp_id ? { params: { cmp_id } } : {}),
+        ...(cmp_id
+          ? {
+              params: {
+                cmp_id,
+                ...(saleMode === "van_sale" ? { sale_type: "van_sale" } : {}),
+              },
+            }
+          : {}),
       },
     );
     return getProductDetail(response.data);

@@ -4,6 +4,7 @@ import type { PendingSubmissionStorage } from "./pendingSubmissionStorage.servic
 export type FreshCreateRoute =
   | "/receipt-create"
   | "/sale-create"
+  | "/sale-create?saleMode=van_sale"
   | "/sale-order-create";
 
 type RejectedCleanupDependencies = {
@@ -14,7 +15,8 @@ type RejectedCleanupDependencies = {
 
 export function getFreshCreateRoute(
   transactionType: PendingSubmission["transactionType"],
-): FreshCreateRoute {
+): FreshCreateRoute | null {
+  if (transactionType === "van_sale") return "/sale-create?saleMode=van_sale";
   if (transactionType === "sale") return "/sale-create";
   if (transactionType === "sale_order") return "/sale-order-create";
   return "/receipt-create";
@@ -35,6 +37,9 @@ export async function createNewFromRejectedPendingSubmission(
   submission: PendingSubmission,
   dependencies: RejectedCleanupDependencies,
 ): Promise<boolean> {
+  const route = getFreshCreateRoute(submission.transactionType);
+  if (!route) return false;
+
   const wasRemoved = await dismissRejectedPendingSubmission(
     submission,
     dependencies.storage,
@@ -43,6 +48,6 @@ export async function createNewFromRejectedPendingSubmission(
 
   // Clear the frozen body before navigation; each Create screen makes a new request ID.
   dependencies.resetDraft(submission.transactionType);
-  dependencies.navigate(getFreshCreateRoute(submission.transactionType));
+  dependencies.navigate(route);
   return true;
 }

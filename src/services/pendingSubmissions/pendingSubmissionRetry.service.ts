@@ -53,7 +53,10 @@ export function createPendingSubmissionRetryDispatcher(
     if (submission.transactionType === "receipt") {
       return dependencies.postReceipt(submission.payload);
     }
-    if (submission.transactionType === "sale") {
+    if (
+      submission.transactionType === "sale" ||
+      submission.transactionType === "van_sale"
+    ) {
       return dependencies.postSale(submission.payload, submission.companyId);
     }
     return dependencies.postSaleOrder(submission.payload);

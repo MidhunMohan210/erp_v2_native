@@ -78,7 +78,7 @@ function makeEnvironment(now = Date.now()) {
       },
     },
     "@/store/voucherDraftSlice": { resetVoucherDraft: action("voucher/reset") },
-    "@/store/saleDraftSlice": { resetSaleDraft: action("sale/reset") },
+    "@/store/saleDraftSlice": { resetAllSaleDrafts: action("sale/reset-all") },
     "@/store/receiptDraftSlice": { clearReceiptDraft: action("receipt/clear") },
     "@/store/appModeSlice": { resetAppMode: action("appMode/reset") },
     "@/lib/queryClient": { queryClient: { clear: () => {} } },

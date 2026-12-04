@@ -1,7 +1,7 @@
 import type { PendingSubmission } from "./pendingSubmission.types";
 
 export type PendingSubmissionDisplayData = {
-  title: "Receipt" | "Sale" | "Sale Order";
+  title: "Receipt" | "Sale" | "Van Sale" | "Sale Order";
   partyName: string;
   partyId?: string;
   amount: number | null;
@@ -39,7 +39,7 @@ export function getSalePendingDisplayData(
   const partyId = getText(payload.partyId);
   // Sale Create intentionally persists partyId rather than a mutable party name.
   return {
-    title: "Sale",
+    title: submission.transactionType === "van_sale" ? "Van Sale" : "Sale",
     partyName: "Customer unavailable",
     ...(partyId ? { partyId } : {}),
     amount: null,
@@ -66,7 +66,10 @@ export function getPendingSubmissionDisplayData(
   if (submission.transactionType === "receipt") {
     return getReceiptPendingDisplayData(submission);
   }
-  if (submission.transactionType === "sale") {
+  if (
+    submission.transactionType === "sale" ||
+    submission.transactionType === "van_sale"
+  ) {
     return getSalePendingDisplayData(submission);
   }
   return getSaleOrderPendingDisplayData(submission);

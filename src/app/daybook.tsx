@@ -111,6 +111,10 @@ const pendingVoucherStyles: Record<
     backgroundClass: "bg-emerald-50",
     iconColor: "#047857",
   },
+  van_sale: {
+    backgroundClass: "bg-teal-50",
+    iconColor: "#0f766e",
+  },
   sale_order: {
     backgroundClass: "bg-indigo-50",
     iconColor: "#4f46e5",
@@ -124,7 +128,7 @@ function PendingVoucherIcon({
   transactionType: PendingSubmission["transactionType"];
   color: string;
 }) {
-  if (transactionType === "sale") {
+  if (transactionType === "sale" || transactionType === "van_sale") {
     return <ShoppingBag color={color} size={20} strokeWidth={2.3} />;
   }
 
@@ -260,7 +264,11 @@ export default function DaybookScreen() {
   const pendingSalePartyIds = useMemo(
     () => Array.from(new Set(
       pendingSubmissions
-        .filter((submission) => submission.transactionType === "sale")
+        .filter(
+          (submission) =>
+            submission.transactionType === "sale" ||
+            submission.transactionType === "van_sale",
+        )
         .map((submission) => getPendingSubmissionDisplayData(submission).partyId)
         .filter((partyId): partyId is string => Boolean(partyId)),
     )),
@@ -300,7 +308,10 @@ export default function DaybookScreen() {
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.parties }),
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.outstanding }),
       );
-    } else if (submission.transactionType === "sale") {
+    } else if (
+      submission.transactionType === "sale" ||
+      submission.transactionType === "van_sale"
+    ) {
       invalidations.push(
         queryClient.invalidateQueries({ queryKey: ["sales"] }),
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.parties }),
@@ -362,8 +373,8 @@ export default function DaybookScreen() {
       return;
     }
 
-    if (transactionType === "sale") {
-      dispatch(resetSaleDraft());
+    if (transactionType === "sale" || transactionType === "van_sale") {
+      dispatch(resetSaleDraft(transactionType === "van_sale" ? "van_sale" : "sale"));
       return;
     }
 
@@ -683,13 +694,14 @@ export default function DaybookScreen() {
           if ("transactionType" in item) {
             const display = getPendingSubmissionDisplayData(item);
             const partyName =
-              item.transactionType === "sale"
+              item.transactionType === "sale" || item.transactionType === "van_sale"
                 ? pendingSalePartyNames.get(display.partyId ?? "") ?? display.partyName
                 : display.partyName;
             const voucherStyle = pendingVoucherStyles[item.transactionType];
             const canRetry = item.status === "retry_available";
             const canCheck = item.status === "uncertain" || item.status === "checking";
             const canCreateNew = item.status === "rejected";
+            const canStartFreshSubmission = canCreateNew;
             const canViewExisting = item.status === "conflict";
             const isRetrying = retryingId === item.id;
             const isChecking = checkingId === item.id;
@@ -776,7 +788,7 @@ export default function DaybookScreen() {
                       </Text>
                     </Pressable>
                   ) : null}
-                  {canCreateNew ? (
+                  {canStartFreshSubmission ? (
                     <View className="mt-3 flex-row gap-2">
                       <Pressable
                         accessibilityRole="button"
@@ -807,6 +819,22 @@ export default function DaybookScreen() {
                         </Text>
                       </Pressable>
                     </View>
+                  ) : null}
+                  {canCreateNew && !canStartFreshSubmission ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Dismiss rejected ${display.title}`}
+                      disabled={isCleaning}
+                      onPress={() =>
+                        void handleDismissRejectedSubmission(item)
+                      }
+                      className={`mt-3 min-h-11 flex-row items-center justify-center rounded-xl border border-slate-200 bg-white px-3 ${isCleaning ? "opacity-60" : ""}`}
+                    >
+                      <X color="#475569" size={16} strokeWidth={2.5} />
+                      <Text className="ml-1.5 text-[12px] font-extrabold text-slate-600">
+                        Dismiss
+                      </Text>
+                    </Pressable>
                   ) : null}
                   {canViewExisting ? (
                     <View className="mt-3 flex-row gap-2">

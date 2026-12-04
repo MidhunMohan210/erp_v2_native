@@ -7,6 +7,7 @@ import type { OfflineProductFilters } from "@/offline/product/productMasterRepos
 import type { FilterType } from "@/offline/productFilter/productFilterMasterRepository";
 import { productService } from "@/services/product.service";
 import type { CreateProductPayload } from "@/types/product";
+import type { SaleMode } from "@/types/sale";
 
 const PRODUCTS_STALE_TIME = 5 * 60_000;
 
@@ -18,15 +19,17 @@ type UseInfiniteProductListQueryParams = {
   category?: string;
   subcategory?: string;
   forSale?: boolean;
+  saleMode?: SaleMode;
   enabled?: boolean;
 };
 
 export const productQueryKeys = {
-  detail: (productId: string, cmp_id = "") => [
+  detail: (productId: string, cmp_id = "", saleMode: SaleMode = "sale") => [
     ...QUERY_KEYS.products,
     "detail",
     productId,
     cmp_id,
+    ...(saleMode === "van_sale" ? [saleMode] : []),
   ],
   priceLevels: (cmp_id: string) => ["price-levels", cmp_id],
   brands: (cmp_id: string) => [...QUERY_KEYS.products, "brands", cmp_id],
@@ -45,10 +48,26 @@ export const productQueryKeys = {
     category = "",
     subcategory = "",
     forSale = false,
+    saleMode: SaleMode = "sale",
   ) => [
     ...QUERY_KEYS.products,
     "infinite-list",
-    { cmp_id, limit, search, brand, category, subcategory, forSale, view: "summary" },
+    {
+      cmp_id,
+      limit,
+      search,
+      brand,
+      category,
+      subcategory,
+      forSale,
+      view: "summary",
+      ...(saleMode === "van_sale" ? { saleMode } : {}),
+    },
+  ],
+  vanSaleLists: (cmp_id: string) => [
+    ...QUERY_KEYS.products,
+    "infinite-list",
+    { cmp_id, forSale: true, saleMode: "van_sale" },
   ],
 };
 
@@ -150,10 +169,15 @@ export function useCreateProductMutation() {
   });
 }
 
-export function useProductDetailQuery(productId: string, cmp_id: string) {
+export function useProductDetailQuery(
+  productId: string,
+  cmp_id: string,
+  saleMode: SaleMode = "sale",
+) {
   return useQuery({
-    queryKey: productQueryKeys.detail(productId, cmp_id),
-    queryFn: ({ signal }) => productService.getProductById(productId, { cmp_id, signal }),
+    queryKey: productQueryKeys.detail(productId, cmp_id, saleMode),
+    queryFn: ({ signal }) =>
+      productService.getProductById(productId, { cmp_id, signal, saleMode }),
     enabled: Boolean(productId) && Boolean(cmp_id),
   });
 }
@@ -214,6 +238,7 @@ export function useInfiniteProductListQuery({
   category = "",
   subcategory = "",
   forSale = false,
+  saleMode = "sale",
   enabled = true,
 }: UseInfiniteProductListQueryParams) {
   return useInfiniteQuery({
@@ -225,6 +250,7 @@ export function useInfiniteProductListQuery({
       category,
       subcategory,
       forSale,
+      saleMode,
     ),
     queryFn: ({ pageParam = 1, signal }) =>
       productService.getProducts({
@@ -236,6 +262,7 @@ export function useInfiniteProductListQuery({
         category,
         subcategory,
         forSale,
+        saleMode,
         signal,
       }),
     initialPageParam: 1,

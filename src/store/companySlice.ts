@@ -5,7 +5,7 @@ import type { AppThunk } from "@/store";
 import { clearReceiptDraft } from "@/store/receiptDraftSlice";
 import { clearReceiptEdit } from "@/store/receiptEditSlice";
 import { resetVoucherDraft } from "@/store/voucherDraftSlice";
-import { resetSaleDraft } from "@/store/saleDraftSlice";
+import { resetAllSaleDrafts } from "@/store/saleDraftSlice";
 import { resetAppMode } from "@/store/appModeSlice";
 import { queryClient } from "@/lib/queryClient";
 import { QUERY_KEYS } from "@/constants/queryKeys";
@@ -120,6 +120,8 @@ export const persistSelectedCompany =
 
     if (previousCompanyId && previousCompanyId !== selectedCompany._id) {
       dispatch(clearReceiptDraft());
+      // Neither Sale subtype may cross a company boundary.
+      dispatch(resetAllSaleDrafts());
     }
 
     if (previousCompanyId !== selectedCompany._id) {
@@ -157,7 +159,7 @@ export const clearInvalidCompanySelection = (
   dispatch(clearReceiptDraft());
   dispatch(clearReceiptEdit());
   dispatch(resetVoucherDraft());
-  dispatch(resetSaleDraft());
+  dispatch(resetAllSaleDrafts());
 
   try {
     const isOtherQuery = (query: { queryKey: readonly unknown[] }) =>
@@ -259,7 +261,7 @@ export const clearPersistedSelectedCompany = (): AppThunk => async (
   dispatch(resetAppMode());
   dispatch(clearReceiptDraft());
   dispatch(resetVoucherDraft());
-  dispatch(resetSaleDraft());
+  dispatch(resetAllSaleDrafts());
 };
 
 export default companySlice.reducer;

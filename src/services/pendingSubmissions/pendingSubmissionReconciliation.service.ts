@@ -19,12 +19,14 @@ import type {
 type ReconciliationHandlers = {
   receipt?: PendingSubmissionLookupHandler;
   sale?: PendingSubmissionLookupHandler;
+  van_sale?: PendingSubmissionLookupHandler;
   sale_order?: PendingSubmissionLookupHandler;
 };
 
 type ResolvedReconciliationHandlers = {
   receipt: PendingSubmissionLookupHandler;
   sale: PendingSubmissionLookupHandler;
+  van_sale: PendingSubmissionLookupHandler;
   sale_order: PendingSubmissionLookupHandler;
 };
 
@@ -42,6 +44,7 @@ type ReconciliationItemResult = {
 const defaultHandlers = {
   receipt: reconcileReceiptPendingSubmission,
   sale: reconcileSalePendingSubmission,
+  van_sale: reconcileSalePendingSubmission,
   sale_order: reconcileSaleOrderPendingSubmission,
 };
 
@@ -66,6 +69,7 @@ export function createPendingSubmissionReconciler({
   const lookupHandlers: ResolvedReconciliationHandlers = {
     receipt: handlers.receipt ?? defaultHandlers.receipt,
     sale: handlers.sale ?? defaultHandlers.sale,
+    van_sale: handlers.van_sale ?? defaultHandlers.van_sale,
     sale_order: handlers.sale_order ?? defaultHandlers.sale_order,
   };
   const inFlight = new Map<string, Promise<ReconciliationItemResult>>();

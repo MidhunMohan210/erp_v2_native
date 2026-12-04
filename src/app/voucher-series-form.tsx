@@ -22,7 +22,7 @@ import { useAppSelector } from "@/store/hooks";
 import type {
   CreateVoucherSeriesPayload,
   VoucherSeriesPayload,
-  VoucherType,
+  VoucherSeriesType,
 } from "@/types/voucher";
 import { getVoucherTypeLabel } from "@/utils/voucher";
 
@@ -47,7 +47,7 @@ export default function VoucherSeriesFormScreen() {
   const selectedCompany = useAppSelector(
     (state) => state.company.selectedCompany,
   );
-  const voucherType = (params.voucherType as VoucherType) || "saleOrder";
+  const voucherType = (params.voucherType as VoucherSeriesType) || "saleOrder";
 
   const seriesQuery = useVoucherSeriesListQuery(
     selectedCompany?._id ?? "",

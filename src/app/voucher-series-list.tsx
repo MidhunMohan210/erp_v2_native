@@ -22,7 +22,7 @@ import {
   voucherSeriesService,
 } from "@/services/voucherSeries.service";
 import { useAppSelector } from "@/store/hooks";
-import type { VoucherType } from "@/types/voucher";
+import type { VoucherSeriesType } from "@/types/voucher";
 import { getVoucherTypeLabel } from "@/utils/voucher";
 
 export default function VoucherSeriesListScreen() {
@@ -35,9 +35,7 @@ export default function VoucherSeriesListScreen() {
     (state) => state.company.selectedCompany,
   );
   const isCompanyLoading = useAppSelector((state) => state.company.isLoading);
-  const voucherType =   params.voucherType as VoucherType || "saleOrder";
-
-  console.log(params.voucherType);
+  const voucherType = (params.voucherType as VoucherSeriesType) || "saleOrder";
   
   const [seriesToDelete, setSeriesToDelete] = useState<{
     id: string;

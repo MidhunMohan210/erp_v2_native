@@ -43,7 +43,7 @@ import type {
   Product,
   ProductGodownStockRow,
 } from "@/types/product";
-import type { SaleItem } from "@/types/sale";
+import type { SaleItem, SaleMode } from "@/types/sale";
 import type { SaleOrderPriceSource } from "@/types/saleOrder";
 import type { SaleTaxType } from "@/types/voucher";
 import { getProductId, getProductPriceLevelRate } from "@/utils/saleOrder";
@@ -81,6 +81,10 @@ type Props = {
     priceLevel: PriceLevel | null,
   ) => void;
   preserveBilledQtyOnActualChange?: boolean;
+  saleMode?: SaleMode;
+  // Van Sale is locked to this Godown. Normal Sales leave it empty and can
+  // select from every product stock row as before.
+  documentGodownId?: string | null;
 };
 
 type ResolvedPricing = {
@@ -231,6 +235,8 @@ export function SaleProductSelectionModal({
   onCartChange,
   onCartAddition,
   preserveBilledQtyOnActualChange = false,
+  saleMode = "sale",
+  documentGodownId = null,
 }: Props) {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -336,6 +342,7 @@ export function SaleProductSelectionModal({
     category: filters.categoryId,
     subcategory: filters.subcategoryId,
     forSale: true,
+    saleMode,
     enabled: visible && Boolean(companyId) && Boolean(partyId),
   });
   const priceLevelsQuery = usePriceLevelListQuery(companyId, visible);
@@ -347,7 +354,14 @@ export function SaleProductSelectionModal({
 
   // A Sale must use an exact stock-row ID, but negative stock is allowed.
   const getProductStockRows = (product: Product) =>
-    (product.GodownList ?? []).filter((row) => Boolean(getStockRowId(row)));
+    (product.GodownList ?? []).filter((row) => {
+      if (!getStockRowId(row)) return false;
+      const godownId = getGodownSnapshot(row).id;
+      // Product list rows can contain only a stock-row ID. The Van-filtered
+      // endpoint has already scoped those rows; detail data below verifies the
+      // actual Godown ID before a cart line can be created.
+      return saleMode !== "van_sale" || !godownId || godownId === documentGodownId;
+    });
 
   const hasStagedSelections =
     Object.values(pendingSingleGodownItems).some(
@@ -441,11 +455,12 @@ export function SaleProductSelectionModal({
     try {
       setLoadingProductId(productId);
       const fullProduct = await queryClient.fetchQuery({
-        queryKey: productQueryKeys.detail(productId, companyId),
+        queryKey: productQueryKeys.detail(productId, companyId, saleMode),
         queryFn: ({ signal }) =>
           productService.getProductById(productId, {
             signal,
             cmp_id: companyId,
+            saleMode,
           }),
         staleTime: 30_000,
       });
@@ -463,8 +478,9 @@ export function SaleProductSelectionModal({
 
   const getSingleGodown = (product: Product): ProductGodownStockRow | null => {
     // Sale lines must always be linked to a real stock-row ID.
-    if (product.GodownList?.length !== 1) return null;
-    const godown = product.GodownList[0];
+    const rows = getProductStockRows(product);
+    if (rows.length !== 1) return null;
+    const godown = rows[0];
     return getStockRowId(godown) ? godown : null;
   };
 
@@ -485,11 +501,12 @@ export function SaleProductSelectionModal({
     try {
       setLoadingProductId(productId);
       const fullProduct = await queryClient.fetchQuery({
-        queryKey: productQueryKeys.detail(productId, companyId),
+        queryKey: productQueryKeys.detail(productId, companyId, saleMode),
         queryFn: ({ signal }) =>
           productService.getProductById(productId, {
             signal,
             cmp_id: companyId,
+            saleMode,
           }),
         staleTime: 30_000,
       });
@@ -747,7 +764,7 @@ export function SaleProductSelectionModal({
         resolvedPricing ?? (await resolveInitialRate(selectedProduct));
       let nextItems = stagedItems;
 
-      for (const row of selectedProduct.GodownList ?? []) {
+      for (const row of getProductStockRows(selectedProduct)) {
         const quantity = allocationQuantities[getStockRowId(row)] ?? 0;
         if (!getStockRowId(row) || quantity <= 0) continue;
 
@@ -1122,7 +1139,7 @@ export function SaleProductSelectionModal({
             </View>
             <FlatList
               className="mt-4 flex-1"
-              data={selectedProduct?.GodownList ?? []}
+              data={selectedProduct ? getProductStockRows(selectedProduct) : []}
               keyExtractor={(row, index) => getStockRowId(row) || String(index)}
               renderItem={({ item }) => {
                 const rowId = getStockRowId(item);

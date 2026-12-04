@@ -27,7 +27,9 @@ const defaultLookupDependencies: ConflictLookupDependencies = {
 export function getExistingTransactionRoute(
   transactionType: PendingSubmission["transactionType"],
 ): ExistingTransactionRoute {
-  if (transactionType === "sale") return "/sale-detail";
+  if (transactionType === "sale" || transactionType === "van_sale") {
+    return "/sale-detail";
+  }
   if (transactionType === "sale_order") return "/sale-order-detail";
   return "/receipt-detail";
 }
@@ -43,7 +45,10 @@ export async function viewExistingConflictSubmission(
   if (submission.transactionType === "receipt") {
     return dependencies.lookupReceipt(submission);
   }
-  if (submission.transactionType === "sale") {
+  if (
+    submission.transactionType === "sale" ||
+    submission.transactionType === "van_sale"
+  ) {
     return dependencies.lookupSale(submission);
   }
   return dependencies.lookupSaleOrder(submission);

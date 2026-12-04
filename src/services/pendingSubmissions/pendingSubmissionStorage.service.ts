@@ -45,7 +45,12 @@ function isValidStatus(value: unknown): value is PendingSubmissionStatus {
 }
 
 function isValidTransactionType(value: unknown): boolean {
-  return value === "receipt" || value === "sale" || value === "sale_order";
+  return (
+    value === "receipt" ||
+    value === "sale" ||
+    value === "van_sale" ||
+    value === "sale_order"
+  );
 }
 
 function isValidFailureReason(value: unknown): value is PendingSubmissionFailureReason {

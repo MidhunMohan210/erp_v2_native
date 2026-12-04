@@ -50,7 +50,7 @@ function environment() {
     "@/store/receiptDraftSlice": { clearReceiptDraft: action("receipt/clear") },
     "@/store/receiptEditSlice": { clearReceiptEdit: action("receipt-edit/clear") },
     "@/store/voucherDraftSlice": { resetVoucherDraft: action("voucher/reset") },
-    "@/store/saleDraftSlice": { resetSaleDraft: action("sale/reset") },
+    "@/store/saleDraftSlice": { resetAllSaleDrafts: action("sale/reset-all") },
     "@/store/appModeSlice": { resetAppMode: action("app-mode/reset") },
     "@/lib/queryClient": { queryClient },
     "@/constants/queryKeys": { QUERY_KEYS: { companies: ["companies"] } },
@@ -98,7 +98,7 @@ test("a successful list revokes the selected company and clears only UI state an
   assert.equal(env.getState().company.isClearingSelection, false);
   assert.equal(env.storage.has("selectedCompany.user-a"), false);
   assert.deepEqual(env.removed, ["products", "parties"]);
-  for (const action of ["app-mode/reset", "receipt/clear", "receipt-edit/clear", "voucher/reset", "sale/reset"]) {
+  for (const action of ["app-mode/reset", "receipt/clear", "receipt-edit/clear", "voucher/reset", "sale/reset-all"]) {
     assert.ok(env.actions.includes(action));
   }
   assert.equal(env.auth.user._id, "user-a");

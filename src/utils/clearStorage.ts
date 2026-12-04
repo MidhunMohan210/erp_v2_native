@@ -4,7 +4,7 @@ import { queryClient } from "@/lib/queryClient";
 import { clearSelectedCompany } from "@/store/companySlice";
 import { resetAuth } from "@/store/authSlice";
 import { resetVoucherDraft } from "@/store/voucherDraftSlice";
-import { resetSaleDraft } from "@/store/saleDraftSlice";
+import { resetAllSaleDrafts } from "@/store/saleDraftSlice";
 import { store, type AppDispatch } from "@/store";
 import { SECURE_KEYS } from "@/constants/storageKeys";
 import { endAuthSession } from "@/services/authSessionGeneration";
@@ -30,7 +30,7 @@ export async function clearAllStorage(
     dispatch(resetAuth());
     dispatch(clearSelectedCompany());
     dispatch(resetVoucherDraft());
-    dispatch(resetSaleDraft());
+    dispatch(resetAllSaleDrafts());
     queryClient.clear();
     console.log(
       "[DevReset] Cleared secure storage, voucher state, auth state, and TanStack Query cache.",

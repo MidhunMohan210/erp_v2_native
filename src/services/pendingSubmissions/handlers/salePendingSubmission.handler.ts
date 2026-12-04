@@ -11,10 +11,12 @@ export async function reconcileSalePendingSubmission(
   submission: PendingSubmission,
   apiClient?: PendingSubmissionApiClient,
 ): Promise<ReconciliationResult> {
+  const transactionType =
+    submission.transactionType === "van_sale" ? "van_sale" : "sale";
   return lookupPendingSubmission(
     apiClient ?? await getDefaultApiClient(),
     submission,
-    "sale",
+    transactionType,
     "/api/sales/by-request-id",
   );
 }

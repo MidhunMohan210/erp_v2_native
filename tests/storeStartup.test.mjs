@@ -31,7 +31,7 @@ test("release startup creates auth state before StoreHydration selects user", ()
     "@/store/companySlice": { default: emptyReducer, clearSelectedCompany: action, setSelectedCompany: action, finishCompanyHydration: action, rehydrateSelectedCompany: action },
     "@/store/receiptDraftSlice": { default: emptyReducer, clearReceiptDraft: action },
     "@/store/receiptEditSlice": { default: emptyReducer },
-    "@/store/saleDraftSlice": { default: emptyReducer, resetSaleDraft: action },
+    "@/store/saleDraftSlice": { default: emptyReducer, resetAllSaleDrafts: action },
     "@/store/voucherDraftSlice": { default: emptyReducer, resetVoucherDraft: action },
     "@/lib/queryClient": { queryClient: { clear: action } },
     "@/constants/config": { CONFIG: { BASE_URL: "https://example.test" } },

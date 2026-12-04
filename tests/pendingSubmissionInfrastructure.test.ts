@@ -135,6 +135,18 @@ function createSalePayload(requestId = "sale-request-1") {
   };
 }
 
+function createVanSalePayload(requestId = "van-sale-request-1") {
+  return {
+    ...createSalePayload(requestId),
+    sale_type: "van_sale" as const,
+    godownId: "van-godown-a",
+    items: [{
+      ...createSalePayload(requestId).items[0],
+      godownId: "van-godown-a",
+    }],
+  };
+}
+
 function createSaleOrderPayload(requestId = "sale-order-request-1") {
   return {
     request_id: requestId,
@@ -285,6 +297,34 @@ test("Sale pending helper preserves the first exact payload and logical ID", asy
   assert.equal((await storage.listForUserAndCompany("user-a", "company-a")).length, 1);
 });
 
+test("Van Sale pending records preserve subtype and document Godown without colliding with Sale", async () => {
+  const { storage } = createStorage();
+  const normalPayload = createSalePayload("shared-request");
+  const vanPayload = Object.freeze(createVanSalePayload("shared-request"));
+  await saveSalePendingSubmission(
+    { userId: "user-a", companyId: "company-a", payload: normalPayload, status: "uncertain" },
+    storage,
+  );
+  const first = await saveSalePendingSubmission(
+    { userId: "user-a", companyId: "company-a", payload: vanPayload, status: "uncertain" },
+    storage,
+  );
+  const retry = await saveSalePendingSubmission(
+    {
+      userId: "user-a",
+      companyId: "company-a",
+      payload: { ...vanPayload, godownId: "reassigned-godown" },
+      status: "uncertain",
+    },
+    storage,
+  );
+
+  assert.equal(first.id, getSalePendingSubmissionId("shared-request", "van_sale"));
+  assert.equal(first.transactionType, "van_sale");
+  assert.deepEqual(retry.payload, vanPayload);
+  assert.equal((await storage.listForUserAndCompany("user-a", "company-a")).length, 2);
+});
+
 test("Sale Order pending helper preserves the first exact payload and logical ID", async () => {
   const { storage } = createStorage();
   const payload = Object.freeze(createSaleOrderPayload());
@@ -359,13 +399,17 @@ test("malformed legacy Receipt recovery is retained instead of fabricated", asyn
 
 function getHandler(transactionType: PendingTransactionType) {
   if (transactionType === "receipt") return reconcileReceiptPendingSubmission;
-  if (transactionType === "sale") return reconcileSalePendingSubmission;
+  if (transactionType === "sale" || transactionType === "van_sale") {
+    return reconcileSalePendingSubmission;
+  }
   return reconcileSaleOrderPendingSubmission;
 }
 
 function getExpectedPath(transactionType: PendingTransactionType): string {
   if (transactionType === "receipt") return "/api/cash-transactions/by-request-id/request-1/verify";
-  if (transactionType === "sale") return "/api/sales/by-request-id/request-1/verify";
+  if (transactionType === "sale" || transactionType === "van_sale") {
+    return "/api/sales/by-request-id/request-1/verify";
+  }
   return "/api/sale-orders/by-request-id/request-1/verify";
 }
 
@@ -393,7 +437,7 @@ function clientThat(
   return { post: async () => action() };
 }
 
-for (const transactionType of ["receipt", "sale", "sale_order"] as const) {
+for (const transactionType of ["receipt", "sale", "van_sale", "sale_order"] as const) {
   test(`${transactionType} handler returns found for a matching 200 response`, async () => {
     let calledPath = "";
     const client: PendingSubmissionApiClient = {
@@ -443,6 +487,64 @@ for (const transactionType of ["receipt", "sale", "sale_order"] as const) {
     assert.equal(malformed.status === "unavailable" ? malformed.reason : "", "malformed_response");
   });
 }
+
+test("Van Sale rejects a normal Sale verification response", async () => {
+  const result = await reconcileSalePendingSubmission(
+    createSubmission({
+      transactionType: "van_sale",
+      payload: createVanSalePayload("request-1"),
+    }),
+    clientThat(async () => ({ data: foundResponse("sale") })),
+  );
+  assert.deepEqual(result, {
+    status: "unavailable",
+    reason: "malformed_response",
+    message: "The request-ID lookup returned an unexpected response.",
+  });
+});
+
+test("Van Sale restart recovery accepts a committed response after Van reassignment", async () => {
+  const { storage } = createStorage();
+  const payload = createVanSalePayload("lost-van-response");
+  const saved = await saveSalePendingSubmission(
+    { userId: "user-a", companyId: "company-a", payload, status: "uncertain" },
+    storage,
+  );
+  let receivedPayload: unknown;
+  let verificationCalls = 0;
+  const reconciler = createPendingSubmissionReconciler({
+    storage,
+    handlers: {
+      van_sale: async (submission) => {
+        receivedPayload = submission.payload;
+        // Verification is read-only, so an allocation change cannot replace
+        // this frozen request or cause another stock-posting attempt.
+        return reconcileSalePendingSubmission(submission, {
+          post: async () => {
+            verificationCalls += 1;
+            return {
+              data: {
+                success: true,
+                data: {
+                  outcome: "match",
+                  transaction_type: "van_sale",
+                  request_id: payload.request_id,
+                  id: "committed-van-sale",
+                },
+              },
+            };
+          },
+        });
+      },
+    },
+  });
+
+  const report = await reconciler.reconcilePendingSubmissions("user-a", "company-a");
+  assert.deepEqual(receivedPayload, payload);
+  assert.equal(verificationCalls, 1);
+  assert.equal(report.resolved[0]?.transactionType, "van_sale");
+  assert.equal(await storage.getById("user-a", "company-a", saved.id), null);
+});
 
 test("a found result removes the pending record without making a POST", async () => {
   const { storage } = createStorage();
@@ -621,12 +723,41 @@ test("Pending display data reads each voucher payload without mixing accounting 
   // A Sale retry payload stores the stable party ID, so Daybook can look up its name.
   assert.equal(saleDisplay.partyId, "party-a");
   assert.equal(saleDisplay.partyName, "Customer unavailable");
+  assert.equal(
+    getPendingSubmissionDisplayData(
+      createSubmission({ transactionType: "van_sale", payload: createVanSalePayload() }),
+    ).title,
+    "Van Sale",
+  );
 });
 
-test("rejected Receipt, Sale, and Sale Order records offer fresh Create routes", () => {
+test("rejected vouchers offer fresh Create routes with the correct Sale subtype", () => {
   assert.equal(getFreshCreateRoute("receipt"), "/receipt-create");
   assert.equal(getFreshCreateRoute("sale"), "/sale-create");
   assert.equal(getFreshCreateRoute("sale_order"), "/sale-order-create");
+  assert.equal(getFreshCreateRoute("van_sale"), "/sale-create?saleMode=van_sale");
+});
+
+test("rejected Van Sales start a fresh mode-aware Sale and remove only their record", async () => {
+  const { storage } = createStorage();
+  const submission = createSubmission({
+    id: "rejected-van-sale",
+    transactionType: "van_sale",
+    status: "rejected",
+    payload: createVanSalePayload(),
+  });
+  await storage.save(submission);
+  const routes: string[] = [];
+  assert.equal(
+    await createNewFromRejectedPendingSubmission(submission, {
+      storage,
+      resetDraft: () => undefined,
+      navigate: (route) => routes.push(route),
+    }),
+    true,
+  );
+  assert.equal(await storage.getById("user-a", "company-a", submission.id), null);
+  assert.deepEqual(routes, ["/sale-create?saleMode=van_sale"]);
 });
 
 test("Dismiss removes a rejected record locally and emits a pending-count update", async () => {
@@ -840,13 +971,21 @@ test("manual retry posts the exact stored Receipt, Sale, and Sale Order payloads
   const submissions = [
     createSubmission({ id: "receipt", transactionType: "receipt", payload: createReceiptPayload() }),
     createSubmission({ id: "sale", transactionType: "sale", payload: createSalePayload() }),
+    createSubmission({ id: "van-sale", transactionType: "van_sale", payload: createVanSalePayload() }),
     createSubmission({ id: "order", transactionType: "sale_order", payload: createSaleOrderPayload() }),
   ];
   for (const submission of submissions) await storage.save(submission);
   const calls: { type: string; payload: unknown; companyId?: string }[] = [];
   const dispatcher = createRetryDispatcher(storage, {
     postReceipt: async (payload) => { calls.push({ type: "receipt", payload }); return {}; },
-    postSale: async (payload, companyId) => { calls.push({ type: "sale", payload, companyId }); return {}; },
+    postSale: async (payload, companyId) => {
+      calls.push({
+        type: (payload as { sale_type?: string }).sale_type === "van_sale" ? "van_sale" : "sale",
+        payload,
+        companyId,
+      });
+      return {};
+    },
     postSaleOrder: async (payload) => { calls.push({ type: "sale_order", payload }); return {}; },
   });
   for (const submission of submissions) {
@@ -854,6 +993,7 @@ test("manual retry posts the exact stored Receipt, Sale, and Sale Order payloads
   }
   assert.deepEqual(calls.map((call) => call.payload), submissions.map((submission) => submission.payload));
   assert.equal(calls[1]?.companyId, "company-a");
+  assert.equal(calls[2]?.type, "van_sale");
 });
 
 test("manual retry removes confirmed 201 and replay 200 records", async () => {

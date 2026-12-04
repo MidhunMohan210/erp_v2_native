@@ -1,7 +1,7 @@
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { ReceiptText, ScrollText,Scroll } from "lucide-react-native";
+import { ReceiptText, Scroll, ScrollText, Truck } from "lucide-react-native";
 
 
 import { ScreenHeader } from "@/components/ScreenHeader";
@@ -49,6 +49,17 @@ export default function SettingsVoucherSeriesScreen() {
             router.push({
               pathname: "/voucher-series-list",
               params: { voucherType: "sale" },
+            })
+          }
+        />
+        <SettingsNavRow
+          title="Van Sale"
+          icon={Truck}
+          iconColor="#134074"
+          onPress={() =>
+            router.push({
+              pathname: "/voucher-series-list",
+              params: { voucherType: "vanSale" },
             })
           }
         />

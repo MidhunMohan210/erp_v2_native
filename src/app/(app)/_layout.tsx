@@ -19,6 +19,10 @@ import {
   type CreateVoucherAction,
 } from "@/components/navigation/CreateVoucherSheet";
 import { useAppSelector } from "@/store/hooks";
+import {
+  getVanSaleEntryState,
+  useVanAllocationQuery,
+} from "@/hooks/queries/userQueries";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { toast } from "sonner-native";
 import HomeIcon from "../../../assets/home/home.png";
@@ -219,6 +223,31 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
   const { height: windowHeight } = useWindowDimensions();
   const [barWidth, setBarWidth] = useState(0);
   const [isCreateSheetVisible, setIsCreateSheetVisible] = useState(false);
+  const user = useAppSelector((store) => store.auth.user);
+  const companyId = useAppSelector(
+    (store) => store.company.selectedCompany?._id ?? "",
+  );
+  const appMode = useAppSelector((store) => store.appMode);
+  const isOfflineSession = useAppSelector(
+    (store) => store.auth.isOfflineSession,
+  );
+  const isOffline =
+    isOfflineSession ||
+    (appMode.mode === "offline" &&
+      appMode.userId === user?._id &&
+      appMode.companyId === companyId);
+  const vanAllocationQuery = useVanAllocationQuery(
+    user?._id ?? "",
+    companyId,
+    Boolean(user?._id) && Boolean(companyId) && !isOffline,
+  );
+  const vanSaleEntryState = getVanSaleEntryState({
+    role: user?.role,
+    isOffline,
+    isFetching: vanAllocationQuery.isFetching,
+    isSuccess: vanAllocationQuery.isSuccess,
+    vanGodownId: vanAllocationQuery.data?.vanGodownId,
+  });
   const bottomSafeAreaHeight = insets.bottom;
   const dockedBarHeight = BAR_HEIGHT + bottomSafeAreaHeight;
   // The full-screen layer is needed only while the sheet is open.
@@ -245,7 +274,18 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
     setBarWidth(e.nativeEvent.layout.width);
   };
 
-  const handleCreateAction = (action: CreateVoucherAction) => {
+  const handleCreateAction = async (action: CreateVoucherAction) => {
+    if (action.saleMode === "van_sale") {
+      const latest = await vanAllocationQuery.refetch();
+      if (!latest.isSuccess || !latest.data?.vanGodownId) {
+        toast.error("A current Van allocation is required for Van Sale.");
+        return;
+      }
+      setIsCreateSheetVisible(false);
+      router.push({ pathname: "/sale-create", params: { saleMode: "van_sale" } });
+      return;
+    }
+
     setIsCreateSheetVisible(false);
 
     if (action.route) {
@@ -264,6 +304,7 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
     >
       <CreateVoucherSheet
         visible={isCreateSheetVisible}
+        showVanSale={vanSaleEntryState === "ready"}
         onClose={() => setIsCreateSheetVisible(false)}
         onSelect={handleCreateAction}
       />

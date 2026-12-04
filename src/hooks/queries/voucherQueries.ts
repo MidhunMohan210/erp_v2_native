@@ -4,7 +4,7 @@ import { QUERY_KEYS } from "@/constants/queryKeys";
 import { getOfflineSaleOrderSeries } from "@/offline/voucherSeries/offlineVoucherSeriesList.service";
 import { voucherSeriesService } from "@/services/voucherSeries.service";
 import { voucherService } from "@/services/voucher.service";
-import type { DaybookFilters, VoucherType } from "@/types/voucher";
+import type { DaybookFilters, VoucherSeriesType, VoucherType } from "@/types/voucher";
 import { DAYBOOK_VOUCHER_TYPES } from "@/utils/voucher";
 
 function getLocalDateString(): string {
@@ -17,7 +17,7 @@ function getLocalDateString(): string {
 }
 
 export const voucherSeriesQueryKeys = {
-  list: (cmp_id: string, voucherType: VoucherType) => [
+  list: (cmp_id: string, voucherType: VoucherSeriesType) => [
     ...QUERY_KEYS.voucherSeries,
     cmp_id,
     voucherType,
@@ -92,7 +92,7 @@ export function invalidateTodayTransactions(
 
 export function useVoucherSeriesListQuery(
   cmp_id: string,
-  voucherType: VoucherType,
+  voucherType: VoucherSeriesType,
   enabled = true,
 ) {
   return useQuery({

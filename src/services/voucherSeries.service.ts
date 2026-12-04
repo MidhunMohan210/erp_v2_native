@@ -4,12 +4,12 @@ import type {
   VoucherSeriesItem,
   VoucherSeriesPayload,
   VoucherSeriesResponse,
-  VoucherType,
+  VoucherSeriesType,
 } from "@/types/voucher";
 
 type GetVoucherSeriesParams = {
   cmp_id: string;
-  voucherType: VoucherType;
+  voucherType: VoucherSeriesType;
 };
 
 type UpdateVoucherSeriesParams = {
@@ -21,7 +21,7 @@ type UpdateVoucherSeriesParams = {
 type DeleteVoucherSeriesParams = {
   cmp_id: string;
   seriesId: string;
-  voucherType: VoucherType;
+  voucherType: VoucherSeriesType;
 };
 
 export const voucherSeriesService = {

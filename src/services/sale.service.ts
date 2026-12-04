@@ -1,5 +1,5 @@
 import api from "@/services/api";
-import type { SaleDetail, SaleDraft, SaleItem } from "@/types/sale";
+import type { SaleDetail, SaleDraft, SaleItem, SaleMode } from "@/types/sale";
 import type {
   AdditionalChargeAction,
   SaleOrderDespatchDetails,
@@ -50,6 +50,10 @@ export type CreateSalePayload = {
   additionalCharges: CreateSaleAdditionalChargePayload[];
   despatchDetails: Partial<SaleOrderDespatchDetails>;
   narration?: string;
+  // These fields are intentionally omitted for normal Sales to preserve the
+  // already-deployed normal-Sale request shape.
+  sale_type?: SaleMode;
+  godownId?: string;
 };
 
 export type UpdateSalePayload = {
@@ -60,10 +64,14 @@ export type UpdateSalePayload = {
   additionalCharges: CreateSaleAdditionalChargePayload[];
   despatchDetails: Partial<SaleOrderDespatchDetails>;
   narration?: string;
+  sale_type?: SaleMode;
+  godownId?: string;
 };
 
 type BuildSaleCreatePayloadInput = Pick<
   SaleDraft,
+  | "saleType"
+  | "documentGodownId"
   | "transactionDate"
   | "selectedParty"
   | "selectedPriceLevel"
@@ -78,6 +86,8 @@ type BuildSaleCreatePayloadInput = Pick<
 
 type BuildSaleUpdatePayloadInput = Pick<
   SaleDraft,
+  | "saleType"
+  | "documentGodownId"
   | "transactionDate"
   | "selectedParty"
   | "selectedPriceLevel"
@@ -204,6 +214,9 @@ export function buildSaleCreatePayload(
     })),
     despatchDetails: buildDespatchDetails(input.despatchDetails),
     ...(narration ? { narration } : {}),
+    ...(input.saleType === "van_sale"
+      ? { sale_type: "van_sale" as const, godownId: input.documentGodownId ?? "" }
+      : {}),
   };
 }
 
@@ -226,6 +239,9 @@ export function buildSaleUpdatePayload(
     })),
     despatchDetails: buildDespatchDetails(input.despatchDetails),
     ...(narration ? { narration } : {}),
+    ...(input.saleType === "van_sale"
+      ? { sale_type: "van_sale" as const, godownId: input.documentGodownId ?? "" }
+      : {}),
   };
 }
 
@@ -240,6 +256,9 @@ export function getSaleDraftValidationError(
   if (!draft.transactionDate) return "Select a transaction date";
   if (!draft.selectedParty) return "Select a customer";
   if (draft.items.length === 0) return "Add at least one product";
+  if (draft.saleType === "van_sale" && !draft.documentGodownId) {
+    return "Select the Van Godown";
+  }
 
   for (const item of draft.items) {
     if (
@@ -249,6 +268,12 @@ export function getSaleDraftValidationError(
       !item.selectedUnit
     ) {
       return "Every sale item needs a product and stock location";
+    }
+    if (
+      draft.saleType === "van_sale" &&
+      item.godownId !== draft.documentGodownId
+    ) {
+      return "Every Van Sale item must use the selected Van Godown";
     }
     if (
       !Number.isFinite(item.actualQty) ||

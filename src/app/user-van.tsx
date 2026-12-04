@@ -14,9 +14,15 @@ import { PageLoader } from "@/components/feedback/PageLoader";
 import { QUERY_KEYS } from "@/constants/queryKeys";
 import { useAuthorizedCompaniesQuery } from "@/hooks/queries/useAuthorizedCompaniesQuery";
 import { useGodownListQuery } from "@/hooks/queries/productQueries";
-import { userService, type VanAllocation } from "@/services/user.service";
+import {
+  invalidateVanSaleProductQueries,
+  useVanAllocationQuery,
+  vanAllocationQueryKeys,
+} from "@/hooks/queries/userQueries";
+import { userService } from "@/services/user.service";
 import { getVanChoiceState, getVanCompanies } from "@/services/userVanAllocation";
-import { useAppSelector } from "@/store/hooks";
+import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { resetSaleDraft } from "@/store/saleDraftSlice";
 
 function errorMessage(error: unknown): string {
   if (isAxiosError(error) && typeof error.response?.data?.message === "string") {
@@ -28,7 +34,12 @@ function errorMessage(error: unknown): string {
 export default function UserVanScreen() {
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const staffId = typeof params.id === "string" ? params.id : params.id?.[0];
+  const dispatch = useAppDispatch();
   const isAdmin = useAppSelector((state) => state.auth.user?.role === "admin");
+  const currentUserId = useAppSelector((state) => state.auth.user?._id ?? "");
+  const hasFrozenVanSubmission = useAppSelector(
+    (state) => state.saleDraft.vanSale.submittedPayload !== null,
+  );
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const [companyId, setCompanyId] = useState<string | null>(null);
@@ -66,12 +77,17 @@ export default function UserVanScreen() {
 
   const hasCompany = companies.some((company) => company._id === companyId);
   const activeCompanyId = hasCompany ? companyId ?? "" : "";
-  const vanQueryKey = ["user-van", staffId ?? "me", activeCompanyId];
-  const vanQuery = useQuery({
-    queryKey: vanQueryKey,
-    queryFn: () => userService.getVanAllocation(activeCompanyId, staffId),
-    enabled: isAdmin && baseReady && Boolean(activeCompanyId),
-  });
+  const allocationUserId = staffId ?? currentUserId;
+  const vanQueryKey = vanAllocationQueryKeys.current(
+    allocationUserId,
+    activeCompanyId,
+  );
+  const vanQuery = useVanAllocationQuery(
+    allocationUserId,
+    activeCompanyId,
+    isAdmin && baseReady && Boolean(activeCompanyId),
+    staffId,
+  );
   const godownsQuery = useGodownListQuery(activeCompanyId, isAdmin && baseReady && Boolean(activeCompanyId));
 
   useEffect(() => {
@@ -94,10 +110,20 @@ export default function UserVanScreen() {
     setIsSaving(true);
     setSaveError("");
     try {
-      const result: VanAllocation = remove
+      const result = remove
         ? await userService.removeVanAllocation(activeCompanyId, staffId)
         : await userService.setVanAllocation(activeCompanyId, selectedGodownId as string, staffId);
       queryClient.setQueryData(vanQueryKey, result);
+      void invalidateVanSaleProductQueries(queryClient, activeCompanyId);
+      // Only the affected user's Van draft becomes unsafe. Pending submission
+      // records keep their frozen request body for read-only reconciliation.
+      if (
+        allocationUserId === currentUserId &&
+        result.vanGodownId !== savedGodownId &&
+        !hasFrozenVanSubmission
+      ) {
+        dispatch(resetSaleDraft("van_sale"));
+      }
       setSelectedGodownId(result.vanGodownId);
       if (staffId) {
         void queryClient.invalidateQueries({ queryKey: [...QUERY_KEYS.users, staffId, "companies"] });

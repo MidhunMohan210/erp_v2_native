@@ -12,9 +12,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import saleOderIcon from "../../../assets/home/sale6.png"; 
 import saleIcon from "../../../assets/home/saleOrder.png"; 
-import purchaseIcon from "../../../assets/home/purchase.png"; 
 import receiptIcon from "../../../assets/home/receipt5.png"; 
-const placeholderIcon = require("../../../assets/images/create-actions/create-action-placeholder.png");
+import vanSale from "../../../assets/home/vanSale.png"; 
 
 // Change this default, or set iconSize on one action, to resize voucher icons.
 export const CREATE_VOUCHER_ICON_SIZE = 36;
@@ -22,12 +21,14 @@ export const CREATE_VOUCHER_ICON_SIZE = 36;
 type CreateVoucherAction = {
   label: string;
   route?: "/sale-order-create" | "/sale-create" | "/receipt-create";
+  saleMode?: "van_sale";
   icon: ImageSourcePropType;
   iconSize?: number;
 };
 
 type CreateVoucherSheetProps = {
   visible: boolean;
+  showVanSale: boolean;
   onClose: () => void;
   onSelect: (action: CreateVoucherAction) => void;
 };
@@ -36,6 +37,7 @@ const actions: CreateVoucherAction[] = [
   { label: "Sale Order", route: "/sale-order-create", icon: saleOderIcon, },
   { label: "Sale", route: "/sale-create", icon: saleIcon,iconSize: 36 },
   { label: "Receipt", route: "/receipt-create", icon: receiptIcon },
+  { label: "Van Sale", route: "/sale-create", saleMode: "van_sale", icon: vanSale, iconSize: 40 },
   // { label: "Purchase", route: "/purchase-create", icon: purchaseIcon },
   // { label: "Sales Return", route: "/sales-return-create", icon: placeholderIcon },
   // { label: "Purchase Return", route: "/purchase-return-create", icon: placeholderIcon },
@@ -43,6 +45,7 @@ const actions: CreateVoucherAction[] = [
 
 export function CreateVoucherSheet({
   visible,
+  showVanSale,
   onClose,
   onSelect,
 }: CreateVoucherSheetProps) {
@@ -106,7 +109,7 @@ export function CreateVoucherSheet({
         </Text>
 
         <View className="mt-8 flex-row flex-wrap">
-          {actions.map((action) => (
+          {actions.filter((action) => action.saleMode !== "van_sale" || showVanSale).map((action) => (
             <Pressable
               key={action.label}
               accessibilityRole="button"

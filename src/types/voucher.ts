@@ -1,5 +1,9 @@
 export type VoucherType = "saleOrder" | "receipt" | "sale";
 
+// Voucher Series has a separate Van Sale series even though both subtypes use
+// the Sale voucher model after creation.
+export type VoucherSeriesType = VoucherType | "vanSale";
+
 // Backend acknowledgement metadata. A missing value is deliberately not treated
 // as pending because modifying an unverified voucher could bypass Tally rules.
 export type TallyRef = {
@@ -68,7 +72,7 @@ export type DaybookFilters = {
 };
 
 export type VoucherSeriesPayload = {
-  voucherType: VoucherType;
+  voucherType: VoucherSeriesType;
   seriesName: string;
   prefix: string;
   suffix: string;

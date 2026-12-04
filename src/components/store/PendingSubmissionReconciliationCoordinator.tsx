@@ -42,7 +42,7 @@ function invalidateResolvedQueries(
   if (resolvedTypes.includes("receipt")) {
     invalidations.push(invalidate(QUERY_KEYS.receipts));
   }
-  if (resolvedTypes.includes("sale")) {
+  if (resolvedTypes.includes("sale") || resolvedTypes.includes("van_sale")) {
     invalidations.push(invalidate(["sales"]));
   }
   if (resolvedTypes.includes("sale_order")) {
@@ -50,7 +50,11 @@ function invalidateResolvedQueries(
   }
   // A reconciled Sale or Receipt changes the party balance just like a
   // foreground submission, so the Outstanding party list must become stale.
-  if (resolvedTypes.includes("receipt") || resolvedTypes.includes("sale")) {
+  if (
+    resolvedTypes.includes("receipt") ||
+    resolvedTypes.includes("sale") ||
+    resolvedTypes.includes("van_sale")
+  ) {
     invalidations.push(invalidate(QUERY_KEYS.parties));
     invalidations.push(invalidate(QUERY_KEYS.outstanding));
   }

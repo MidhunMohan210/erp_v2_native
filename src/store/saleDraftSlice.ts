@@ -2,7 +2,7 @@ import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 
 import type { Party } from "@/types/party";
 import type { PriceLevel } from "@/types/product";
-import type { SaleDetail, SaleDraft, SaleItem } from "@/types/sale";
+import type { SaleDetail, SaleDraft, SaleItem, SaleMode } from "@/types/sale";
 import type { CreateSalePayload } from "@/services/sale.service";
 import type {
   SaleOrderAdditionalCharge,
@@ -32,7 +32,21 @@ type LoadSaleForEditPayload = {
   sale: SaleDetail;
 };
 
+export type SaleDraftState = {
+  sale: SaleDraft;
+  vanSale: SaleDraft;
+};
+
+// Existing callers can keep passing the original payload. New subtype callers
+// wrap it to target the independent Van Sale slot.
+export type SaleModePayload<Value> = {
+  saleMode: SaleMode;
+  value: Value;
+};
+
 const initialState: SaleDraft = {
+  saleType: "sale",
+  documentGodownId: null,
   companyId: "",
   editingSaleId: null,
   request_id: null,
@@ -81,6 +95,26 @@ const initialState: SaleDraft = {
   },
   narration: "",
 };
+
+function createInitialDraft(saleType: SaleMode = "sale"): SaleDraft {
+  return {
+    ...initialState,
+    saleType,
+    documentGodownId: null,
+    itemTotals: { ...initialState.itemTotals },
+    despatchDetails: { ...initialState.despatchDetails },
+    additionalCharges: [],
+    additionalChargeTotals: { ...initialState.additionalChargeTotals },
+    items: [],
+  };
+}
+
+function createInitialState(): SaleDraftState {
+  return {
+    sale: createInitialDraft("sale"),
+    vanSale: createInitialDraft("van_sale"),
+  };
+}
 
 function getEditTransactionDate(value: string): string {
   // The native date picker expects YYYY-MM-DD, while the API can return ISO.
@@ -140,7 +174,7 @@ function draftCanBeEdited(state: SaleDraft): boolean {
   return state.editingSaleId !== null || state.submittedPayload === null;
 }
 
-const saleDraftSlice = createSlice({
+const baseSaleDraftSlice = createSlice({
   name: "saleDraft",
   initialState,
   reducers: {
@@ -185,6 +219,8 @@ const saleDraftSlice = createSlice({
       if (alreadyEditingThisSale) return;
 
       state.companyId = companyId;
+      state.saleType = sale.sale_type || "sale";
+      state.documentGodownId = sale.godown_id ?? null;
       state.editingSaleId = sale._id;
       state.request_id = null;
       state.submittedPayload = null;
@@ -386,30 +422,99 @@ const saleDraftSlice = createSlice({
       // A route can be removed after another Sale edit starts. Only its own
       // draft is allowed to clear the shared Sale Redux state.
       if (state.editingSaleId !== action.payload) return;
-      return initialState;
+      return createInitialDraft(state.saleType);
     },
-    resetSaleDraft: () => initialState,
+    resetSaleDraft: () => createInitialDraft(),
   },
 });
 
-export const {
-  resetSaleDraft,
-  discardSaleEditDraft,
-  loadSaleForEdit,
-  setSaleDate,
-  setSaleParty,
-  setSalePriceLevel,
-  setSaleDespatchDetails,
-  setSaleAdditionalCharges,
-  setSaleNarration,
-  setSaleSubmission,
-  clearSaleSubmittedPayload,
-  setSaleSubmissionRecoveryState,
-  setSaleItems,
-  updateSaleItem,
-  removeSaleItem,
-  setSaleSeries,
-  startSaleDraft,
-} = saleDraftSlice.actions;
+type SaleDraftAction = {
+  type: string;
+  payload?: unknown;
+};
 
-export default saleDraftSlice.reducer;
+function getSaleModePayload<Value>(payload: unknown): {
+  saleMode: SaleMode;
+  value: Value;
+} {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    "saleMode" in payload &&
+    "value" in payload
+  ) {
+    const modePayload = payload as SaleModePayload<Value>;
+    return { saleMode: modePayload.saleMode, value: modePayload.value };
+  }
+
+  return { saleMode: "sale", value: payload as Value };
+}
+
+function getDraftKey(saleMode: SaleMode): keyof SaleDraftState {
+  return saleMode === "van_sale" ? "vanSale" : "sale";
+}
+
+const actionType = (name: string) => `${baseSaleDraftSlice.name}/${name}`;
+
+function createSaleDraftAction<Value>(name: string) {
+  return (payload: Value | SaleModePayload<Value>) => ({
+    type: actionType(name),
+    payload,
+  });
+}
+
+// The wrapper routes existing reducers to one draft slot. Calculations and
+// edit-lock rules remain in the original reducer implementation above.
+export default function saleDraftReducer(
+  state: SaleDraftState = createInitialState(),
+  action: SaleDraftAction,
+): SaleDraftState {
+  if (action.type === actionType("resetAllSaleDrafts")) {
+    return createInitialState();
+  }
+
+  if (action.type === actionType("setSaleDocumentGodown")) {
+    const { saleMode, value } = getSaleModePayload<string | null>(action.payload);
+    const key = getDraftKey(saleMode);
+    if (!draftCanBeEdited(state[key])) return state;
+    return { ...state, [key]: { ...state[key], documentGodownId: value } };
+  }
+
+  if (action.type === actionType("resetSaleDraft")) {
+    const { saleMode } = getSaleModePayload<void>(action.payload);
+    const key = getDraftKey(saleMode);
+    return { ...state, [key]: createInitialDraft(saleMode) };
+  }
+
+  const { saleMode, value } = getSaleModePayload<unknown>(action.payload);
+  const key = getDraftKey(saleMode);
+  const nextDraft = baseSaleDraftSlice.reducer(state[key], {
+    type: action.type,
+    payload: value,
+  });
+
+  return nextDraft === state[key] ? state : { ...state, [key]: nextDraft };
+}
+
+export const startSaleDraft = createSaleDraftAction<StartSaleDraftPayload>("startSaleDraft");
+export const loadSaleForEdit = createSaleDraftAction<LoadSaleForEditPayload>("loadSaleForEdit");
+export const setSaleDate = createSaleDraftAction<string>("setSaleDate");
+export const setSaleSeries = createSaleDraftAction<VoucherSeriesItem | null>("setSaleSeries");
+export const setSaleParty = createSaleDraftAction<SetSalePartyPayload>("setSaleParty");
+export const setSalePriceLevel = createSaleDraftAction<PriceLevel | null>("setSalePriceLevel");
+export const setSaleItems = createSaleDraftAction<SaleItem[]>("setSaleItems");
+export const updateSaleItem = createSaleDraftAction<SaleItem>("updateSaleItem");
+export const removeSaleItem = createSaleDraftAction<string>("removeSaleItem");
+export const setSaleDespatchDetails = createSaleDraftAction<SaleOrderDespatchDetails>("setSaleDespatchDetails");
+export const setSaleAdditionalCharges = createSaleDraftAction<SaleOrderAdditionalCharge[]>("setSaleAdditionalCharges");
+export const setSaleNarration = createSaleDraftAction<string>("setSaleNarration");
+export const setSaleSubmission = createSaleDraftAction<SetSaleSubmissionPayload>("setSaleSubmission");
+export const clearSaleSubmittedPayload = createSaleDraftAction<void>("clearSaleSubmittedPayload");
+export const setSaleSubmissionRecoveryState = createSaleDraftAction<"submitting" | "uncertain" | "conflict">("setSaleSubmissionRecoveryState");
+export const discardSaleEditDraft = createSaleDraftAction<string>("discardSaleEditDraft");
+export const setSaleDocumentGodown = createSaleDraftAction<string | null>("setSaleDocumentGodown");
+export const resetSaleDraft = (saleMode: SaleMode = "sale") => ({
+  type: actionType("resetSaleDraft"),
+  payload: { saleMode, value: undefined },
+});
+export const resetAllSaleDrafts = () => ({ type: actionType("resetAllSaleDrafts") });

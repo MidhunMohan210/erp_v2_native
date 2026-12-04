@@ -4,7 +4,7 @@ import * as SecureStore from "expo-secure-store";
 import type { AppThunk } from "@/store";
 import { clearInvalidCompanySelection, clearSelectedCompany, setSelectedCompany } from "@/store/companySlice";
 import { resetVoucherDraft } from "@/store/voucherDraftSlice";
-import { resetSaleDraft } from "@/store/saleDraftSlice";
+import { resetAllSaleDrafts } from "@/store/saleDraftSlice";
 import { clearReceiptDraft } from "@/store/receiptDraftSlice";
 import { resetAppMode } from "@/store/appModeSlice";
 import { queryClient } from "@/lib/queryClient";
@@ -243,7 +243,7 @@ function clearInMemoryAuth(dispatch: Dispatch): void {
   dispatch(clearSelectedCompany());
   dispatch(clearReceiptDraft());
   dispatch(resetVoucherDraft());
-  dispatch(resetSaleDraft());
+  dispatch(resetAllSaleDrafts());
   dispatch(clearCredentials());
 }
 
@@ -334,7 +334,7 @@ export const persistAuth =
         dispatch(clearSelectedCompany());
         dispatch(clearReceiptDraft());
         dispatch(resetVoucherDraft());
-        dispatch(resetSaleDraft());
+        dispatch(resetAllSaleDrafts());
       } else {
         // Recheck the saved company against this new login's server access.
         dispatch(clearSelectedCompany());

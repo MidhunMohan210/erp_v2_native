@@ -1,5 +1,9 @@
 /** The voucher create endpoints that support request-ID reconciliation. */
-export type PendingTransactionType = "receipt" | "sale" | "sale_order";
+export type PendingTransactionType =
+  | "receipt"
+  | "sale"
+  | "van_sale"
+  | "sale_order";
 
 export type PendingSubmissionStatus =
   | "uncertain"

@@ -41,6 +41,8 @@ import {
   useVoucherSeriesListQuery,
   voucherSeriesQueryKeys,
 } from "@/hooks/queries/voucherQueries";
+import { useGodownListQuery } from "@/hooks/queries/productQueries";
+import { useVanAllocationQuery } from "@/hooks/queries/userQueries";
 import {
   buildSaleCreatePayload,
   buildSaleUpdatePayload,
@@ -74,6 +76,7 @@ import {
   setSaleDate,
   setSaleAdditionalCharges,
   setSaleDespatchDetails,
+  setSaleDocumentGodown,
   setSaleItems,
   setSaleNarration,
   setSaleParty,
@@ -85,7 +88,7 @@ import {
   updateSaleItem,
 } from "@/store/saleDraftSlice";
 import type { Party } from "@/types/party";
-import type { SaleItem } from "@/types/sale";
+import type { SaleItem, SaleMode } from "@/types/sale";
 import type { VoucherSeriesItem } from "@/types/voucher";
 import { getTodayDateString, resolveSaleTaxType } from "@/utils/voucher";
 
@@ -124,6 +127,16 @@ function isSalePartyAllocationConflict(error: unknown): boolean {
 }
 
 export default function SaleCreateScreen() {
+  const params = useLocalSearchParams<{ id?: string; saleMode?: string }>();
+  // Van editing is intentionally not part of this batch. A detail route with
+  // an ID always remains the existing normal Sale edit flow.
+  const saleMode: SaleMode =
+    params.saleMode === "van_sale" && !params.id ? "van_sale" : "sale";
+
+  return <SaleCreateForm saleMode={saleMode} />;
+}
+
+function SaleCreateForm({ saleMode }: { saleMode: SaleMode }) {
   const params = useLocalSearchParams<{ id?: string; mode?: string }>();
   const router = useRouter();
   const navigation = useNavigation();
@@ -135,12 +148,20 @@ export default function SaleCreateScreen() {
     (state) => state.company.selectedCompany,
   );
   const userId = useAppSelector((state) => state.auth.user?._id ?? "");
-  const saleDraft = useAppSelector((state) => state.saleDraft);
+  const isVanSale = saleMode === "van_sale";
+  const saleDraft = useAppSelector((state) =>
+    isVanSale ? state.saleDraft.vanSale : state.saleDraft.sale,
+  );
   const companyId = selectedCompany?._id ?? "";
+  const appMode = useAppSelector((state) => state.appMode);
+  const isOfflineSession = useAppSelector((state) => state.auth.isOfflineSession);
+  const isOffline =
+    isOfflineSession ||
+    (appMode.mode === "offline" && appMode.userId === userId && appMode.companyId === companyId);
   const saleId = params.id ?? "";
   // Passing an ID is enough to opt in, which also makes a manually opened
   // edit URL safe if its `mode` parameter was omitted.
-  const isEditMode = params.mode === "edit" || Boolean(saleId);
+  const isEditMode = !isVanSale && (params.mode === "edit" || Boolean(saleId));
   const frozenPayload = saleDraft.submittedPayload;
   const isDraftLocked = !isEditMode && frozenPayload !== null;
   const [isSeriesModalOpen, setIsSeriesModalOpen] = useState(false);
@@ -158,6 +179,19 @@ export default function SaleCreateScreen() {
   const createSaleMutation = useCreateSaleMutation();
   const updateSaleMutation = useUpdateSaleMutation();
   const saleQuery = useSaleDetailQuery(saleId, companyId, isEditMode);
+  const vanAllocationQuery = useVanAllocationQuery(
+    userId,
+    companyId,
+    isVanSale && !isOffline,
+  );
+  const vanGodownsQuery = useGodownListQuery(
+    companyId,
+    isVanSale && !isOffline,
+  );
+  const allocatedVanGodownId = vanAllocationQuery.data?.vanGodownId ?? null;
+  const allocatedVanGodownName = vanGodownsQuery.data?.find(
+    (godown) => godown.id === allocatedVanGodownId,
+  )?.label;
 
   useEffect(() => {
     const shown = Keyboard.addListener("keyboardDidShow", () => setIsKeyboardVisible(true));
@@ -170,7 +204,7 @@ export default function SaleCreateScreen() {
 
   const seriesQuery = useVoucherSeriesListQuery(
     companyId,
-    "sale",
+    isVanSale ? "vanSale" : "sale",
     Boolean(companyId) && !isEditMode,
   );
   const series = useMemo(
@@ -229,23 +263,70 @@ export default function SaleCreateScreen() {
   useEffect(() => {
     if (isEditMode) return;
     if (!companyId) {
-      dispatch(resetSaleDraft());
+      dispatch(resetSaleDraft(saleMode));
       return;
     }
 
     dispatch(
       startSaleDraft({
-        companyId,
-        transactionDate: getTodayDateString(),
+        saleMode,
+        value: {
+          companyId,
+          transactionDate: getTodayDateString(),
+        },
       }),
     );
 
     // Child Sale routes can preserve this header later. Leaving this screen
     // discards unfinished values until draft persistence is an approved phase.
     return () => {
-      dispatch(resetSaleDraft());
+      dispatch(resetSaleDraft(saleMode));
     };
-  }, [companyId, dispatch, isEditMode]);
+  }, [companyId, dispatch, isEditMode, saleMode]);
+
+  useEffect(() => {
+    if (
+      !isVanSale ||
+      !companyId ||
+      !allocatedVanGodownId ||
+      !vanAllocationQuery.isSuccess
+    ) {
+      return;
+    }
+
+    // An editable draft tied to a previous Van must not silently switch stock
+    // locations. Frozen retries keep their original payload for recovery.
+    if (
+      saleDraft.documentGodownId &&
+      saleDraft.documentGodownId !== allocatedVanGodownId &&
+      !frozenPayload
+    ) {
+      dispatch(resetSaleDraft("van_sale"));
+      dispatch(
+        startSaleDraft({
+          saleMode: "van_sale",
+          value: { companyId, transactionDate: getTodayDateString() },
+        }),
+      );
+    }
+
+    if (!frozenPayload) {
+      dispatch(
+        setSaleDocumentGodown({
+          saleMode: "van_sale",
+          value: allocatedVanGodownId,
+        }),
+      );
+    }
+  }, [
+    allocatedVanGodownId,
+    companyId,
+    dispatch,
+    frozenPayload,
+    isVanSale,
+    saleDraft.documentGodownId,
+    vanAllocationQuery.isSuccess,
+  ]);
 
   useEffect(() => {
     if (!isEditMode || !saleQuery.data || !companyId || saleQuery.isFetching) return;
@@ -267,7 +348,7 @@ export default function SaleCreateScreen() {
 
     if (series.length === 0) {
       if (saleDraft.selectedSeries) {
-        dispatch(setSaleSeries(null));
+        dispatch(setSaleSeries({ saleMode, value: null }));
       }
       return;
     }
@@ -280,15 +361,15 @@ export default function SaleCreateScreen() {
     const defaultSeries =
       series.find((item) => item.currentlySelected || item.isDefault) ??
       series[0];
-    dispatch(setSaleSeries(defaultSeries));
-  }, [companyId, dispatch, isDraftLocked, isEditMode, saleDraft.companyId, saleDraft.selectedSeries, series, seriesQuery.isSuccess]);
+    dispatch(setSaleSeries({ saleMode, value: defaultSeries }));
+  }, [companyId, dispatch, isDraftLocked, isEditMode, saleDraft.companyId, saleDraft.selectedSeries, saleMode, series, seriesQuery.isSuccess]);
 
   useEffect(() => {
     const context = createVoucherOperationContext(userId, companyId);
     return subscribeToPendingSubmissionResolution((event) => {
       if (!isVoucherContextActive(context)) return;
       if (
-        event.transactionType !== "sale" ||
+        event.transactionType !== (isVanSale ? "van_sale" : "sale") ||
         event.userId !== userId ||
         event.companyId !== companyId ||
         event.requestId !== frozenPayload?.request_id
@@ -296,21 +377,24 @@ export default function SaleCreateScreen() {
         return;
       }
 
-      dispatch(resetSaleDraft());
-      toast.success("Sale was confirmed in the background.");
+      dispatch(resetSaleDraft(saleMode));
+      toast.success(`${isVanSale ? "Van Sale" : "Sale"} was confirmed in the background.`);
     });
-  }, [companyId, dispatch, frozenPayload?.request_id, userId]);
+  }, [companyId, dispatch, frozenPayload?.request_id, isVanSale, saleMode, userId]);
 
   const handleConfirmSeries = (nextSeries: VoucherSeriesItem) => {
-    dispatch(setSaleSeries(nextSeries));
+    dispatch(setSaleSeries({ saleMode, value: nextSeries }));
     setIsSeriesModalOpen(false);
   };
 
   const handleConfirmParty = (party: Party) => {
     dispatch(
       setSaleParty({
-        party,
-        taxType: resolveSaleTaxType(selectedCompany?.state, party.state),
+        saleMode,
+        value: {
+          party,
+          taxType: resolveSaleTaxType(selectedCompany?.state, party.state),
+        },
       }),
     );
     setIsPartyModalOpen(false);
@@ -322,9 +406,15 @@ export default function SaleCreateScreen() {
     context: VoucherOperationContext,
   ) => {
     if (!isVoucherContextActive(context)) return;
-    dispatch(setSaleSubmissionRecoveryState(state));
+    dispatch(setSaleSubmissionRecoveryState({ saleMode, value: state }));
     try {
-      await updateSalePendingSubmissionStatus(userId, companyId, requestId, state);
+      await updateSalePendingSubmissionStatus(
+        userId,
+        companyId,
+        requestId,
+        state,
+        saleMode,
+      );
     } catch {
       if (isVoucherContextActive(context)) {
         toast.error("Sale stays locked, but pending submission status could not be updated.");
@@ -345,10 +435,10 @@ export default function SaleCreateScreen() {
         status: "uncertain",
       });
       if (!isVoucherContextActive(context)) return;
-      dispatch(setSaleSubmissionRecoveryState("submitting"));
+      dispatch(setSaleSubmissionRecoveryState({ saleMode, value: "submitting" }));
     } catch {
       if (!isVoucherContextActive(context)) return;
-      dispatch(setSaleSubmissionRecoveryState("uncertain"));
+      dispatch(setSaleSubmissionRecoveryState({ saleMode, value: "uncertain" }));
       toast.error("Sale was not sent because safe retry storage is unavailable.");
       return;
     }
@@ -357,7 +447,7 @@ export default function SaleCreateScreen() {
       const response = await createSaleMutation.mutateAsync({ companyId, payload });
       if (!isVoucherContextActive(context)) return;
       try {
-        await removeSalePendingSubmission(userId, companyId, payload.request_id);
+        await removeSalePendingSubmission(userId, companyId, payload.request_id, saleMode);
       } catch {
         if (isVoucherContextActive(context)) {
           toast.error("Sale was saved, but pending submission cleanup must be retried.");
@@ -384,7 +474,7 @@ export default function SaleCreateScreen() {
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.outstanding }),
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.cashBank }),
         queryClient.invalidateQueries({
-          queryKey: voucherSeriesQueryKeys.list(companyId, "sale"),
+          queryKey: voucherSeriesQueryKeys.list(companyId, isVanSale ? "vanSale" : "sale"),
         }),
         // Today's Transactions and Daybook both read this voucher timeline.
         queryClient.invalidateQueries({
@@ -399,13 +489,13 @@ export default function SaleCreateScreen() {
       toast.success(
         response.idempotent_replay
           ? voucherNumber
-            ? `Sale ${voucherNumber} recovered successfully`
-            : "Sale recovered successfully"
+            ? `${isVanSale ? "Van Sale" : "Sale"} ${voucherNumber} recovered successfully`
+            : `${isVanSale ? "Van Sale" : "Sale"} recovered successfully`
           : voucherNumber
-            ? `Sale ${voucherNumber} created`
-            : "Sale created",
+            ? `${isVanSale ? "Van Sale" : "Sale"} ${voucherNumber} created`
+            : `${isVanSale ? "Van Sale" : "Sale"} created`,
       );
-      dispatch(resetSaleDraft());
+      dispatch(resetSaleDraft(saleMode));
       setEditingItem(null);
       setIsProductModalOpen(false);
       setIsDespatchModalOpen(false);
@@ -447,14 +537,14 @@ export default function SaleCreateScreen() {
         status !== 403;
       if (isDefinitiveClientFailure) {
         try {
-          await removeSalePendingSubmission(userId, companyId, payload.request_id);
+          await removeSalePendingSubmission(userId, companyId, payload.request_id, saleMode);
         } catch {
           if (isVoucherContextActive(context)) {
             toast.error("Could not clear the local retry record.");
           }
         }
         if (!isVoucherContextActive(context)) return;
-        dispatch(clearSaleSubmittedPayload());
+        dispatch(clearSaleSubmittedPayload({ saleMode, value: undefined }));
         toast.error(getCreateErrorMessage(error));
         return;
       }
@@ -475,6 +565,34 @@ export default function SaleCreateScreen() {
         return;
       }
 
+      if (isVanSale) {
+        const latestAllocation = await vanAllocationQuery.refetch();
+        const latestGodownId = latestAllocation.data?.vanGodownId ?? null;
+        if (!latestAllocation.isSuccess || !latestGodownId) {
+          toast.error("Could not confirm the current Van allocation.");
+          return;
+        }
+        if (latestGodownId !== saleDraft.documentGodownId) {
+          // A draft may have been built against an old Van allocation while
+          // this screen was open. It cannot be submitted against new stock.
+          dispatch(resetSaleDraft("van_sale"));
+          dispatch(
+            startSaleDraft({
+              saleMode: "van_sale",
+              value: { companyId, transactionDate: getTodayDateString() },
+            }),
+          );
+          dispatch(
+            setSaleDocumentGodown({
+              saleMode: "van_sale",
+              value: latestGodownId,
+            }),
+          );
+          toast.error("Your Van allocation changed. Start a new Van Sale.");
+          return;
+        }
+      }
+
       const validationError = getSaleDraftValidationError(companyId, saleDraft);
       if (validationError) {
         toast.error(validationError);
@@ -490,7 +608,12 @@ export default function SaleCreateScreen() {
         selectedSeries,
         request_id: requestId,
       });
-      dispatch(setSaleSubmission({ request_id: requestId, submittedPayload: payload }));
+      dispatch(
+        setSaleSubmission({
+          saleMode,
+          value: { request_id: requestId, submittedPayload: payload },
+        }),
+      );
       await submitFrozenSalePayload(payload);
     } finally {
       isSubmittingRef.current = false;
@@ -594,6 +717,58 @@ export default function SaleCreateScreen() {
     !saleDraft.selectedParty ||
     saleDraft.items.length === 0;
 
+  if (isVanSale && isOffline) {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Van Sale" showBack />
+        <View className="flex-1 items-center justify-center px-6">
+          <PageError
+            title="Van Sale is available online only"
+            description="Switch to Online mode to confirm your current Van allocation."
+            onRetry={() => router.back()}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  if (isVanSale && (vanAllocationQuery.isLoading || vanGodownsQuery.isLoading)) {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Van Sale" showBack />
+        <PageLoader message="Confirming Van allocation..." />
+      </View>
+    );
+  }
+
+  if (isVanSale && (!vanAllocationQuery.isSuccess || !allocatedVanGodownId)) {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Van Sale" showBack />
+        <View className="flex-1 items-center justify-center px-6">
+          <PageError
+            title="Van allocation is unavailable"
+            description="A current Van allocation is required before creating a Van Sale."
+            onRetry={() => void vanAllocationQuery.refetch()}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  if (
+    isVanSale &&
+    !frozenPayload &&
+    saleDraft.documentGodownId !== allocatedVanGodownId
+  ) {
+    return (
+      <View className="flex-1 bg-white">
+        <ScreenHeader title="Van Sale" showBack />
+        <PageLoader message="Preparing Van Sale..." />
+      </View>
+    );
+  }
+
   if (isEditMode && (!saleId || !companyId)) {
     return (
       <View className="flex-1 bg-white">
@@ -686,7 +861,7 @@ export default function SaleCreateScreen() {
   return (
     <View className="flex-1 bg-slate-50">
       <ScreenHeader
-        title={isEditMode ? "Edit Sale" : "Create Sale"}
+        title={isEditMode ? "Edit Sale" : isVanSale ? "Create Van Sale" : "Create Sale"}
         onBack={isEditMode ? handleScreenBack : undefined}
       />
 
@@ -702,14 +877,16 @@ export default function SaleCreateScreen() {
         showsVerticalScrollIndicator={false}
       >
         <VoucherCreateHeader
-          title="Sale"
+          title={isVanSale ? "Van Sale" : "Sale"}
           description={
             isEditMode
               ? "Update the Sale details. Voucher identity cannot change."
-              : "Choose the transaction date and voucher number."
+              : isVanSale
+                ? "Choose the transaction date and Van Sale voucher number."
+                : "Choose the transaction date and voucher number."
           }
           transactionDate={saleDraft.transactionDate}
-          onTransactionDateChange={(date) => dispatch(setSaleDate(date))}
+          onTransactionDateChange={(date) => dispatch(setSaleDate({ saleMode, value: date }))}
           isDateDisabled={!companyId || isDraftLocked}
         >
           {isEditMode && saleDraft.selectedSeries ? (
@@ -740,6 +917,17 @@ export default function SaleCreateScreen() {
           )}
         </VoucherCreateHeader>
 
+        {isVanSale ? (
+          <View className="mt-4 rounded-2xl bg-[#EAF2F8] px-4 py-3.5">
+            <Text className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Assigned Van Godown
+            </Text>
+            <Text className="mt-1 text-[15px] font-bold text-[#134074]">
+              {allocatedVanGodownName || `Godown ${allocatedVanGodownId}`}
+            </Text>
+          </View>
+        ) : null}
+
         <View className="mt-4">
           <VoucherPartySelector
             selectedParty={saleDraft.selectedParty}
@@ -758,7 +946,7 @@ export default function SaleCreateScreen() {
             isItemEditorOpen={Boolean(editingItem)}
             onAddPress={() => setIsProductModalOpen(true)}
             onEdit={setEditingItem}
-            onRemove={(itemId) => dispatch(removeSaleItem(itemId))}
+            onRemove={(itemId) => dispatch(removeSaleItem({ saleMode, value: itemId }))}
           />
         </View>
 
@@ -782,7 +970,7 @@ export default function SaleCreateScreen() {
             selectedCharges={saleDraft.additionalCharges}
             totals={saleDraft.additionalChargeTotals}
             disabled={isDraftLocked}
-            onSave={(charges) => dispatch(setSaleAdditionalCharges(charges))}
+            onSave={(charges) => dispatch(setSaleAdditionalCharges({ saleMode, value: charges }))}
           />
         </View>
 
@@ -790,7 +978,7 @@ export default function SaleCreateScreen() {
           <SaleNarrationSection
             value={saleDraft.narration}
             disabled={!companyId || isDraftLocked}
-            onChangeText={(value) => dispatch(setSaleNarration(value))}
+            onChangeText={(value) => dispatch(setSaleNarration({ saleMode, value }))}
             onFocus={() => setTimeout(() => formScrollViewRef.current?.scrollToEnd({ animated: true }), 120)}
           />
         </View>
@@ -805,7 +993,7 @@ export default function SaleCreateScreen() {
       </KeyboardAvoidingView>
 
       <VoucherSubmitFooter
-        actionLabel={isEditMode ? "Update Sale" : frozenPayload ? "Retry Sale" : "Create Sale"}
+        actionLabel={isEditMode ? "Update Sale" : frozenPayload ? `Retry ${isVanSale ? "Van Sale" : "Sale"}` : `Create ${isVanSale ? "Van Sale" : "Sale"}`}
         pendingLabel={isEditMode ? "Updating..." : "Creating..."}
         summaryLabel="Final amount"
         summaryValue={saleDraft.additionalChargeTotals.finalAmount.toFixed(2)}
@@ -832,7 +1020,7 @@ export default function SaleCreateScreen() {
       {saleDraft.selectedSeries ? (
         <VoucherSeriesModal
           visible={isSeriesModalOpen}
-          voucherLabel="Sale"
+          voucherLabel={isVanSale ? "Van Sale" : "Sale"}
           series={series}
           selectedSeries={saleDraft.selectedSeries}
           onClose={() => setIsSeriesModalOpen(false)}
@@ -855,20 +1043,22 @@ export default function SaleCreateScreen() {
         taxType={saleDraft.taxType}
         items={saleDraft.items}
         selectedPriceLevel={saleDraft.selectedPriceLevel}
+        saleMode={saleMode}
+        documentGodownId={saleDraft.documentGodownId}
         onClose={() => setIsProductModalOpen(false)}
         onPriceLevelChange={(priceLevel) => {
           // This changes only the Sale header choice. Carted rows keep their
           // resolved rate and their own price-level snapshot.
-          dispatch(setSalePriceLevel(priceLevel));
+          dispatch(setSalePriceLevel({ saleMode, value: priceLevel }));
         }}
         onCartChange={(items) => {
-          dispatch(setSaleItems(items));
+          dispatch(setSaleItems({ saleMode, value: items }));
         }}
         onCartAddition={(items, priceLevel) => {
           if (priceLevel?._id !== saleDraft.selectedPriceLevel?._id) {
-            dispatch(setSalePriceLevel(priceLevel));
+            dispatch(setSalePriceLevel({ saleMode, value: priceLevel }));
           }
-          dispatch(setSaleItems(items));
+          dispatch(setSaleItems({ saleMode, value: items }));
         }}
         preserveBilledQtyOnActualChange={isEditMode}
       />
@@ -878,7 +1068,7 @@ export default function SaleCreateScreen() {
         details={saleDraft.despatchDetails}
         onClose={() => setIsDespatchModalOpen(false)}
         onSave={(details) => {
-          dispatch(setSaleDespatchDetails(details));
+          dispatch(setSaleDespatchDetails({ saleMode, value: details }));
           setIsDespatchModalOpen(false);
         }}
       />
@@ -889,15 +1079,15 @@ export default function SaleCreateScreen() {
         taxType={saleDraft.taxType}
         onClose={() => setEditingItem(null)}
         onRemove={(itemId) => {
-          dispatch(removeSaleItem(itemId));
+          dispatch(removeSaleItem({ saleMode, value: itemId }));
           setEditingItem(null);
         }}
-        onSave={(item) => dispatch(updateSaleItem(item as SaleItem))}
+        onSave={(item) => dispatch(updateSaleItem({ saleMode, value: item as SaleItem }))}
         preserveBilledQtyOnActualChange={isEditMode}
       />
       <DiscardDraftSheet
         sheetRef={discardDraftSheetRef}
-        voucherLabel="Sale"
+        voucherLabel={isVanSale ? "Van Sale" : "Sale"}
         onConfirm={() => pendingBackActionRef.current?.()}
       />
     </View>
