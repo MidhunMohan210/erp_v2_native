@@ -61,12 +61,7 @@ const quickActions: QuickAction[] = [
     iconBackgroundColor: "#D1FAE5",
     to: "/cash-bank",
   },
-  {
-    label: "Van Sale",
-    icon: vanSaleIcon,
-    iconBackgroundColor: "#CCFBF1",
-    saleMode: "van_sale",
-  },
+  
  
 ];
 
